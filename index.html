@@ -5,7 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Leandro Consultoria Digital 360 — Informática &amp; Consultoria</title>
 <meta name="description" content="Suporte de informática com chamado acompanhado: OS, SLA automático, técnico em deslocamento no mapa e PDF do atendimento.">
-<meta name="theme-color" content="#062a33">
+<meta name="theme-color" id="meta-tema" content="#ffffff">
+<meta name="color-scheme" content="light dark">
+<script>
+/* Tema claro/escuro: aplica antes de desenhar a tela, sem piscar.
+   Preferência salva: "auto" (segue o aparelho), "claro" ou "escuro". */
+(function () {
+  try {
+    var pref = JSON.parse(localStorage.getItem('lic360:tema') || '"auto"');
+    if (['auto', 'claro', 'escuro'].indexOf(pref) < 0) pref = 'auto';
+    var escuro = pref === 'escuro' ||
+      (pref === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+    var d = document.documentElement;
+    d.dataset.tema = escuro ? 'escuro' : 'claro';
+    d.dataset.temaPreferencia = pref;
+    d.style.colorScheme = escuro ? 'dark' : 'light';
+    var m = document.getElementById('meta-tema');
+    if (m) m.content = escuro ? '#0a1a20' : '#ffffff';
+  } catch (e) { /* sem armazenamento: fica o tema claro padrão */ }
+})();
+</script>
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -22,6 +41,9 @@
     <a href="#consultar">Acompanhar</a>
     <a href="#painel" class="menu-tecnico">Painel do técnico</a>
   </nav>
+  <button id="btn-tema" class="btn btn-linha btn-tema" type="button"
+    aria-label="Tema da tela: automático, seguindo o aparelho. Toque para trocar"
+    title="Tema da tela: automático segue o claro/escuro do aparelho. Toque para trocar entre automático, claro e escuro">🌗 Automático</button>
   <a class="btn btn-zap topo-zap" target="_blank" rel="noopener" href="https://wa.me/5521970542015?text=Ol%C3%A1%2C%20Leandro!%20Preciso%20de%20suporte%20de%20inform%C3%A1tica.">WhatsApp (21) 97054-2015</a>
 </header>
 

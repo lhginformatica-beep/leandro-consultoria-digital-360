@@ -8,7 +8,7 @@ const APP = {
   marca: 'Leandro Informática & Consultoria',
   whatsapp: '5521970542015',
   whatsappTexto: '(21) 97054-2015',
-  versao: '1.0'
+  versao: '1.1'
 };
 const SLA_TABELA = {
   normal:  { resposta: 120, deslocamento: 240, chegada: 480, conclusao: 1440, pdf: 60 },
@@ -29,6 +29,16 @@ const STATUS = {
   chegou: 'Chegou ao local', servico: 'Em atendimento', finalizado: 'Finalizado', cancelado: 'Cancelado'
 };
 const URGENCIAS = { normal: 'Normal', urgente: 'Urgente', parou: 'Parou tudo' };
+/* Tema da tela: 'auto' segue o claro/escuro do aparelho; 'claro'/'escuro' é escolha manual salva. */
+const TEMAS = ['auto', 'claro', 'escuro'];
+function resolverTema(preferencia, sistemaEscuro) {
+  if (preferencia === 'escuro') return 'escuro';
+  if (preferencia === 'claro') return 'claro';
+  return sistemaEscuro ? 'escuro' : 'claro'; /* auto ou valor inválido */
+}
+function proximaPreferenciaTema(preferencia) {
+  return TEMAS[(TEMAS.indexOf(preferencia) + 1) % TEMAS.length];
+}
 
 function agora() { return Date.now(); }
 function fmtDataHora(ts) {
@@ -191,7 +201,7 @@ function visaoCliente(chamado) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { APP, SLA_TABELA, ETAPAS, STATUS, criarSLA, estadoSLA, limiteSLA, riscoSLA,
     proximaEtapaSLA, marcarEtapa, novoChamado, visaoCliente, haversineKm, etaMinutos,
-    normalizarCodigo, codigoChamado, fmtDuracao, fmtRestante };
+    normalizarCodigo, codigoChamado, fmtDuracao, fmtRestante, TEMAS, resolverTema, proximaPreferenciaTema };
 }
 
 /* ================= navegador ================= */
@@ -206,6 +216,45 @@ const LS = {
   get(k, padrao) { try { const v = localStorage.getItem('lic360:' + k); return v ? JSON.parse(v) : padrao; } catch { return padrao; } },
   set(k, v) { try { localStorage.setItem('lic360:' + k, JSON.stringify(v)); } catch (e) { console.warn(e); } }
 };
+
+/* ---- tema claro/escuro: automático pelo aparelho, botão troca e salva ---- */
+const ROTULO_TEMA = { auto: '🌗 Automático', claro: '☀️ Claro', escuro: '🌙 Escuro' };
+function aplicarTema(preferencia) {
+  const pref = TEMAS.includes(preferencia) ? preferencia : 'auto';
+  const sistemaEscuro = !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  const tema = resolverTema(pref, sistemaEscuro);
+  document.documentElement.dataset.tema = tema;
+  document.documentElement.dataset.temaPreferencia = pref;
+  document.documentElement.style.colorScheme = tema === 'escuro' ? 'dark' : 'light';
+  const meta = document.getElementById('meta-tema');
+  if (meta) meta.content = tema === 'escuro' ? '#0a1a20' : '#ffffff';
+  const btn = $('#btn-tema');
+  if (btn) {
+    btn.textContent = ROTULO_TEMA[pref];
+    btn.setAttribute('aria-label', 'Tema da tela: ' + ROTULO_TEMA[pref].replace(/^\S+ /, '').toLowerCase() +
+      (pref === 'auto' ? ', seguindo o aparelho' : ', salvo neste aparelho') + '. Toque para trocar');
+  }
+  return tema;
+}
+function iniciarTema() {
+  aplicarTema(LS.get('tema', 'auto'));
+  if (window.matchMedia) {
+    const mq = matchMedia('(prefers-color-scheme: dark)');
+    const aoMudarSistema = () => { if (LS.get('tema', 'auto') === 'auto') aplicarTema('auto'); };
+    if (mq.addEventListener) mq.addEventListener('change', aoMudarSistema);
+    else if (mq.addListener) mq.addListener(aoMudarSistema);
+  }
+  const btn = $('#btn-tema');
+  if (btn) btn.onclick = () => {
+    const nova = proximaPreferenciaTema(LS.get('tema', 'auto'));
+    LS.set('tema', nova);
+    aplicarTema(nova);
+    toast(nova === 'auto' ? '🌗 Tema automático: o site segue o claro/escuro do aparelho.'
+      : nova === 'claro' ? '☀️ Tema claro ativado e salvo neste aparelho.'
+      : '🌙 Tema escuro ativado e salvo neste aparelho.');
+  };
+}
+iniciarTema();
 
 /* ---- criptografia simples (obfuscação do canal gratuito; não é cofre) ---- */
 async function sha256hex(texto) {
