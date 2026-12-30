@@ -1,0 +1,1410 @@
+'use strict';
+/* Leandro Consultoria Digital 360 — Leandro Informática & Consultoria
+   Página + chamado + OS + SLA automático + deslocamento no mapa + PDF.
+   Tempo real gratuito: brokers MQTT públicos (EMQX/HiveMQ/Mosquitto).
+   Sem servidor próprio: dados do painel ficam no aparelho do técnico. */
+const APP = {
+  nomeSistema: 'Leandro Consultoria Digital 360',
+  marca: 'Leandro Informática & Consultoria',
+  whatsapp: '5521970542015',
+  whatsappTexto: '(21) 97054-2015',
+  versao: '1.0'
+};
+const SLA_TABELA = {
+  normal:  { resposta: 120, deslocamento: 240, chegada: 480, conclusao: 1440, pdf: 60 },
+  urgente: { resposta: 30,  deslocamento: 60,  chegada: 120, conclusao: 480,  pdf: 30 },
+  parou:   { resposta: 15,  deslocamento: 30,  chegada: 60,  conclusao: 240,  pdf: 15 }
+};
+const ETAPAS = [
+  { id: 'abertura',     nome: 'Chamado aberto',        icone: '📩' },
+  { id: 'resposta',     nome: 'Primeira resposta',     icone: '💬', sla: 'resposta' },
+  { id: 'deslocamento', nome: 'Técnico em deslocamento', icone: '🚗', sla: 'deslocamento' },
+  { id: 'chegada',      nome: 'Chegada ao local',      icone: '📍', sla: 'chegada' },
+  { id: 'servico',      nome: 'Serviço executado',     icone: '🛠️' },
+  { id: 'conclusao',    nome: 'Chamado finalizado',    icone: '✅', sla: 'conclusao' },
+  { id: 'pdf',          nome: 'PDF da OS enviado',     icone: '📄', sla: 'pdf' }
+];
+const STATUS = {
+  novo: 'Novo', aceito: 'Aceito', deslocamento: 'Em deslocamento',
+  chegou: 'Chegou ao local', servico: 'Em atendimento', finalizado: 'Finalizado', cancelado: 'Cancelado'
+};
+const URGENCIAS = { normal: 'Normal', urgente: 'Urgente', parou: 'Parou tudo' };
+
+function agora() { return Date.now(); }
+function fmtDataHora(ts) {
+  if (!ts) return '—';
+  return new Date(ts).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+function fmtHora(ts) { return ts ? new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '—'; }
+function fmtDuracao(min) {
+  if (min == null || isNaN(min)) return '—';
+  const m = Math.round(Math.abs(min));
+  if (m < 60) return m + ' min';
+  const h = Math.floor(m / 60), r = m % 60;
+  if (h < 24) return h + 'h' + (r ? String(r).padStart(2, '0') : '');
+  return Math.floor(h / 24) + 'd ' + (h % 24) + 'h';
+}
+function fmtRestante(ms) {
+  const min = ms / 60000;
+  if (min >= 0) return 'faltam ' + fmtDuracao(min);
+  return 'estourado há ' + fmtDuracao(min);
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function soDigitos(s) { return String(s || '').replace(/\D/g, ''); }
+function fmtFone(s) {
+  const d = soDigitos(s).replace(/^55/, '');
+  if (d.length === 11) return '(' + d.slice(0, 2) + ') ' + d.slice(2, 7) + '-' + d.slice(7);
+  if (d.length === 10) return '(' + d.slice(0, 2) + ') ' + d.slice(2, 6) + '-' + d.slice(6);
+  return s || '—';
+}
+function fmtMoeda(v) {
+  const n = Number(v);
+  if (!v && v !== 0 || isNaN(n)) return 'A combinar';
+  return n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+const ALFABETO_CODIGO = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function gerarCodigo(tam) {
+  const a = new Uint8Array(tam || 8);
+  (globalThis.crypto || require('crypto').webcrypto).getRandomValues(a);
+  return Array.from(a, b => ALFABETO_CODIGO[b % ALFABETO_CODIGO.length]).join('');
+}
+function codigoChamado() { const c = gerarCodigo(8); return c.slice(0, 4) + '-' + c.slice(4); }
+function normalizarCodigo(s) {
+  return String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+    .replace(/O/g, 'Q').replace(/0/g, 'Q').replace(/[IL1]/g, 'J');
+}
+function haversineKm(a, b) {
+  if (!a || !b) return null;
+  const R = 6371, rad = x => x * Math.PI / 180;
+  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function etaMinutos(km, velocidadeKmh) {
+  if (km == null) return null;
+  const v = velocidadeKmh && velocidadeKmh > 8 ? Math.min(velocidadeKmh, 80) : 30;
+  return Math.max(1, Math.round(km * 1.3 / v * 60)); // 1.3 = ruas, não linha reta
+}
+
+/* ---------- SLA automático ---------- */
+function criarSLA(urgencia, abertura) {
+  const t = SLA_TABELA[urgencia] || SLA_TABELA.normal;
+  const sla = {};
+  for (const k of Object.keys(t)) sla[k] = { prazoMin: t[k], limite: abertura + t[k] * 60000, concluidoEm: null };
+  return sla;
+}
+function pausadoMs(chamado, em) {
+  let total = chamado.pausadoTotalMs || 0;
+  if (chamado.pausaInicio) total += (em || agora()) - chamado.pausaInicio;
+  return total;
+}
+function limiteSLA(chamado, chave, em) {
+  const s = chamado.sla && chamado.sla[chave];
+  if (!s) return null;
+  return s.limite + pausadoMs(chamado, em);
+}
+function estadoSLA(chamado, chave, em) {
+  const s = chamado.sla && chamado.sla[chave];
+  if (!s) return null;
+  const t = em || agora();
+  const limite = limiteSLA(chamado, chave, t);
+  if (s.concluidoEm) {
+    const ok = s.concluidoEm <= limite;
+    return { chave, prazoMin: s.prazoMin, limite, concluidoEm: s.concluidoEm, feito: true, ok,
+      realizadoMin: (s.concluidoEm - chamado.abertura - pausadoMs(chamado, s.concluidoEm)) / 60000,
+      excedidoMin: ok ? 0 : (s.concluidoEm - limite) / 60000, restanteMs: limite - s.concluidoEm, pct: 100 };
+  }
+  const total = s.prazoMin * 60000;
+  const decorrido = t - chamado.abertura - pausadoMs(chamado, t);
+  const restanteMs = limite - t;
+  return { chave, prazoMin: s.prazoMin, limite, feito: false, ok: restanteMs >= 0,
+    restanteMs, pct: Math.max(0, Math.min(100, decorrido / total * 100)),
+    alerta: restanteMs >= 0 && decorrido / total >= 0.75, estourado: restanteMs < 0 };
+}
+function riscoSLA(chamado, em) {
+  if (['finalizado', 'cancelado'].includes(chamado.status)) return 0;
+  let risco = 0;
+  for (const k of Object.keys(SLA_TABELA.normal)) {
+    const e = estadoSLA(chamado, k, em);
+    if (!e || e.feito) continue;
+    if (e.estourado) risco = Math.max(risco, 3);
+    else if (e.alerta) risco = Math.max(risco, 2);
+    else risco = Math.max(risco, 1);
+    break; // só a próxima etapa pendente manda no risco
+  }
+  return risco;
+}
+function proximaEtapaSLA(chamado, em) {
+  for (const etapa of ETAPAS) {
+    if (!etapa.sla) continue;
+    const e = estadoSLA(chamado, etapa.sla, em);
+    if (e && !e.feito) return { etapa, sla: e };
+  }
+  return null;
+}
+function marcarEtapa(chamado, etapaId, em) {
+  const t = em || agora();
+  chamado.etapas = chamado.etapas || {};
+  if (!chamado.etapas[etapaId]) chamado.etapas[etapaId] = t;
+  const etapa = ETAPAS.find(e => e.id === etapaId);
+  if (etapa && etapa.sla && chamado.sla && chamado.sla[etapa.sla] && !chamado.sla[etapa.sla].concluidoEm)
+    chamado.sla[etapa.sla].concluidoEm = t;
+  chamado.atualizadoEm = t;
+  return chamado;
+}
+function novoChamado(dados, em) {
+  const t = em || agora();
+  const chamado = {
+    id: 'ch-' + t.toString(36) + '-' + gerarCodigo(4),
+    codigo: dados.codigo || codigoChamado(),
+    token: dados.token || gerarCodigo(16),
+    osNumero: dados.osNumero || null,
+    nome: dados.nome || '', whatsapp: soDigitos(dados.whatsapp), email: dados.email || '',
+    endereco: dados.endereco || '', cidade: dados.cidade || '', tipo: dados.tipo || 'presencial',
+    equipamento: dados.equipamento || '', problema: dados.problema || '',
+    urgencia: dados.urgencia || 'normal', observacoes: dados.observacoes || '',
+    destino: dados.destino || null,
+    status: 'novo', abertura: t, atualizadoEm: t,
+    etapas: { abertura: t }, fotos: {}, servicoFeito: '', valor: '', garantia: '',
+    avaliacao: null, pausadoTotalMs: 0, pausaInicio: null, pausaMotivo: '',
+    localizacao: null, historico: [{ em: t, texto: 'Chamado aberto pelo cliente.' }]
+  };
+  chamado.sla = criarSLA(chamado.urgencia, t);
+  return chamado;
+}
+function registrar(chamado, texto, em) {
+  chamado.historico = chamado.historico || [];
+  chamado.historico.push({ em: em || agora(), texto });
+  chamado.atualizadoEm = em || agora();
+}
+/* Visão do cliente: nunca leva localização fora do deslocamento. */
+function visaoCliente(chamado) {
+  const v = JSON.parse(JSON.stringify(chamado));
+  delete v.token;
+  if (v.status !== 'deslocamento') v.localizacao = null;
+  if (v.status === 'finalizado' || v.status === 'cancelado') { v.localizacao = null; }
+  return v;
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { APP, SLA_TABELA, ETAPAS, STATUS, criarSLA, estadoSLA, limiteSLA, riscoSLA,
+    proximaEtapaSLA, marcarEtapa, novoChamado, visaoCliente, haversineKm, etaMinutos,
+    normalizarCodigo, codigoChamado, fmtDuracao, fmtRestante };
+}
+
+/* ================= navegador ================= */
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+const $ = s => document.querySelector(s);
+const appEl = () => $('#app');
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('mostrar');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('mostrar'), 4200);
+}
+const LS = {
+  get(k, padrao) { try { const v = localStorage.getItem('lic360:' + k); return v ? JSON.parse(v) : padrao; } catch { return padrao; } },
+  set(k, v) { try { localStorage.setItem('lic360:' + k, JSON.stringify(v)); } catch (e) { console.warn(e); } }
+};
+
+/* ---- criptografia simples (obfuscação do canal gratuito; não é cofre) ---- */
+async function sha256hex(texto) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
+  return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+}
+async function chaveAES(senha) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(senha), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: new TextEncoder().encode('lic360-salt'), iterations: 20000, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function cifrar(obj, senha) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const dados = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await chaveAES(senha), new TextEncoder().encode(JSON.stringify(obj)));
+  return b64(iv) + '.' + b64(dados);
+}
+async function decifrar(texto, senha) {
+  const [iv, dados] = String(texto).split('.');
+  const claro = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, await chaveAES(senha), unb64(dados));
+  return JSON.parse(new TextDecoder().decode(claro));
+}
+const SENHA_CANAL = 'leandro-informatica-consultoria-canal-v1';
+async function topicoCaixa() { return 'lic360/inbox/' + (await sha256hex(SENHA_CANAL)).slice(0, 32); }
+async function topicoChamado(codigo, token) { return 'lic360/ch/' + (await sha256hex(normalizarCodigo(codigo) + ':' + token)).slice(0, 40); }
+
+/* ---- MQTT mínimo sobre WebSocket (brokers públicos gratuitos) ---- */
+const BROKERS = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+  'wss://test.mosquitto.org:8081/mqtt'
+];
+function encVarint(n) { const out = []; do { let b = n % 128; n = Math.floor(n / 128); if (n > 0) b |= 128; out.push(b); } while (n > 0); return out; }
+function encStr(s) { const b = new TextEncoder().encode(s); return [b.length >> 8, b.length & 255, ...b]; }
+function pacote(tipo, flags, corpo) { return new Uint8Array([(tipo << 4) | flags, ...encVarint(corpo.length), ...corpo]); }
+class MQTT {
+  constructor() { this.ws = null; this.pronto = false; this.assinaturas = new Map(); this.fila = []; this.seq = 1; this.ouvintes = []; }
+  conectar() {
+    if (this.ws && this.ws.readyState <= 1) return;
+    const url = BROKERS[Math.floor(Math.random() * BROKERS.length)];
+    try { this.ws = new WebSocket(url, 'mqtt'); } catch { return; }
+    this.ws.binaryType = 'arraybuffer';
+    this.ws.onopen = () => {
+      const cid = 'lic360-' + Math.random().toString(36).slice(2, 12);
+      const corpo = [...encStr('MQTT'), 4, 0x02, 0, 60, ...encStr(cid)];
+      this.ws.send(pacote(1, 0, corpo));
+    };
+    this.ws.onmessage = ev => this._receber(new Uint8Array(ev.data));
+    this.ws.onclose = () => { this.pronto = false; setTimeout(() => this.conectar(), 4000); };
+    this.ws.onerror = () => { try { this.ws.close(); } catch {} };
+    clearInterval(this._ping);
+    this._ping = setInterval(() => { if (this.pronto) this.ws.send(pacote(12, 0, [])); }, 45000);
+  }
+  _receber(buf) {
+    let i = 0;
+    while (i < buf.length) {
+      const tipo = buf[i] >> 4, flags = buf[i] & 15; i++;
+      let mult = 1, resto = 0, b;
+      do { b = buf[i++]; resto += (b & 127) * mult; mult *= 128; } while (b & 128);
+      const corpo = buf.slice(i, i + resto); i += resto;
+      if (tipo === 2) { // CONNACK
+        this.pronto = true;
+        for (const topico of this.assinaturas.keys()) this._assinar(topico);
+        const fila = this.fila; this.fila = [];
+        fila.forEach(m => this.publicar(m.topico, m.payload, m.opcoes));
+        this.ouvintes.forEach(f => f({ tipo: 'conectado' }));
+      } else if (tipo === 3) { // PUBLISH
+        const qos = (flags >> 1) & 3;
+        const tlen = (corpo[0] << 8) | corpo[1];
+        const topico = new TextDecoder().decode(corpo.slice(2, 2 + tlen));
+        let pos = 2 + tlen;
+        if (qos > 0) { const pid = (corpo[pos] << 8) | corpo[pos + 1]; pos += 2;
+          if (qos === 1) this.ws.send(pacote(4, 0, [pid >> 8, pid & 255])); }
+        const payload = new TextDecoder().decode(corpo.slice(pos));
+        const cbs = this.assinaturas.get(topico) || [];
+        cbs.forEach(cb => { try { cb(payload, topico); } catch (e) { console.warn(e); } });
+      }
+    }
+  }
+  _assinar(topico) {
+    if (!this.pronto) return;
+    const pid = this.seq = (this.seq % 60000) + 1;
+    this.ws.send(pacote(8, 2, [pid >> 8, pid & 255, ...encStr(topico), 1]));
+  }
+  assinar(topico, cb) {
+    if (!this.assinaturas.has(topico)) this.assinaturas.set(topico, []);
+    if (!this.assinaturas.get(topico).includes(cb)) this.assinaturas.get(topico).push(cb);
+    this.conectar(); this._assinar(topico);
+  }
+  publicar(topico, payload, opcoes) {
+    opcoes = opcoes || {};
+    this.conectar();
+    if (!this.pronto) { this.fila.push({ topico, payload, opcoes }); return; }
+    const qos = opcoes.qos == null ? 1 : opcoes.qos;
+    let corpo = [...encStr(topico)];
+    if (qos > 0) { const pid = this.seq = (this.seq % 60000) + 1; corpo.push(pid >> 8, pid & 255); }
+    corpo = corpo.concat(Array.from(new TextEncoder().encode(payload)));
+    this.ws.send(pacote(3, (qos << 1) | (opcoes.retain ? 1 : 0), corpo));
+  }
+}
+const mqtt = new MQTT();
+
+/* ---- estado local do técnico ---- */
+function lerChamados() { return LS.get('chamados', []); }
+function salvarChamados(lista) { LS.set('chamados', lista); }
+function upsertChamado(chamado) {
+  const lista = lerChamados();
+  const i = lista.findIndex(c => c.id === chamado.id || normalizarCodigo(c.codigo) === normalizarCodigo(chamado.codigo));
+  if (i >= 0) lista[i] = chamado; else lista.unshift(chamado);
+  salvarChamados(lista);
+  return chamado;
+}
+function proximoOS() {
+  const n = (LS.get('osSeq', 1041) || 1041) + 1;
+  LS.set('osSeq', n);
+  return n;
+}
+async function publicarEstado(chamado) {
+  const topico = await topicoChamado(chamado.codigo, chamado.token);
+  const pacoteMsg = { tipo: 'estado', em: agora(), chamado: visaoCliente(chamado) };
+  mqtt.publicar(topico, await cifrar(pacoteMsg, chamado.token), { qos: 1, retain: true });
+}
+async function publicarLocalizacao(chamado) {
+  if (chamado.status !== 'deslocamento' || !chamado.localizacao) return;
+  const topico = await topicoChamado(chamado.codigo, chamado.token);
+  mqtt.publicar(topico, await cifrar({ tipo: 'localizacao', em: agora(), localizacao: chamado.localizacao }, chamado.token), { qos: 0 });
+}
+function linkCliente(chamado) {
+  const base = location.origin + location.pathname;
+  return base + '#acompanhar?c=' + encodeURIComponent(chamado.codigo) + '&k=' + encodeURIComponent(chamado.token);
+}
+function linkWhatsCliente(chamado, texto) {
+  const fone = soDigitos(chamado.whatsapp);
+  const numero = fone.startsWith('55') ? fone : '55' + fone;
+  return 'https://wa.me/' + numero + '?text=' + encodeURIComponent(texto);
+}
+
+/* ---- mapa de ruas (OpenStreetMap, sem chave) ---- */
+function lngParaX(lng, z) { return (lng + 180) / 360 * Math.pow(2, z); }
+function latParaY(lat, z) {
+  const r = lat * Math.PI / 180;
+  return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * Math.pow(2, z);
+}
+class Mapa {
+  constructor(canvas, opcoes) {
+    this.cv = canvas; this.ctx = canvas.getContext('2d');
+    this.z = (opcoes && opcoes.zoom) || 15;
+    this.centro = (opcoes && opcoes.centro) || { lat: -22.9068, lng: -43.1729 };
+    this.tecnico = null; this.destino = null; this.tiles = new Map(); this.seguir = true;
+    this._arrastar();
+    this.desenhar();
+  }
+  definir(tecnico, destino) {
+    if (tecnico) this.tecnico = tecnico;
+    if (destino) this.destino = destino;
+    if (this.seguir && this.tecnico && this.destino) {
+      this.centro = { lat: (this.tecnico.lat + this.destino.lat) / 2, lng: (this.tecnico.lng + this.destino.lng) / 2 };
+      const km = haversineKm(this.tecnico, this.destino) || 1;
+      this.z = km > 18 ? 11 : km > 9 ? 12 : km > 4.5 ? 13 : km > 2.2 ? 14 : km > 1 ? 15 : 16;
+    } else if (this.seguir && (this.tecnico || this.destino)) this.centro = this.tecnico || this.destino;
+    this.desenhar();
+  }
+  zoom(delta) { this.z = Math.max(11, Math.min(18, this.z + delta)); this.seguir = false; this.desenhar(); }
+  _arrastar() {
+    let ini = null;
+    const pos = e => { const r = this.cv.getBoundingClientRect(); const t = e.touches ? e.touches[0] : e; return { x: t.clientX - r.left, y: t.clientY - r.top }; };
+    this.cv.addEventListener('pointerdown', e => { ini = { ...pos(e), centro: { ...this.centro } }; this.cv.setPointerCapture(e.pointerId); });
+    this.cv.addEventListener('pointermove', e => {
+      if (!ini) return;
+      const p = pos(e), escala = 256 * Math.pow(2, this.z);
+      const dx = (p.x - ini.x) / escala * 360;
+      const dy = (p.y - ini.y) / escala * 360;
+      this.centro = { lat: ini.centro.lat + dy * Math.cos(ini.centro.lat * Math.PI / 180), lng: ini.centro.lng - dx };
+      this.seguir = false; this.desenhar();
+    });
+    this.cv.addEventListener('pointerup', () => ini = null);
+    this.cv.addEventListener('wheel', e => { e.preventDefault(); this.zoom(e.deltaY < 0 ? 1 : -1); }, { passive: false });
+  }
+  _tile(x, y, z) {
+    const chave = z + '/' + x + '/' + y;
+    if (this.tiles.has(chave)) return this.tiles.get(chave);
+    const img = new Image(); img.crossOrigin = 'anonymous';
+    img.onload = () => this.desenhar();
+    img.src = 'https://tile.openstreetmap.org/' + chave + '.png';
+    this.tiles.set(chave, img);
+    return img;
+  }
+  _px(p, w, h) {
+    const cx = lngParaX(this.centro.lng, this.z) * 256, cy = latParaY(this.centro.lat, this.z) * 256;
+    return { x: lngParaX(p.lng, this.z) * 256 - cx + w / 2, y: latParaY(p.lat, this.z) * 256 - cy + h / 2 };
+  }
+  desenhar() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = this.cv.clientWidth || 800, h = this.cv.clientHeight || 520;
+    if (this.cv.width !== w * dpr) { this.cv.width = w * dpr; this.cv.height = h * dpr; }
+    const ctx = this.ctx; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#dce9e2'; ctx.fillRect(0, 0, w, h);
+    const cx = lngParaX(this.centro.lng, this.z), cy = latParaY(this.centro.lat, this.z);
+    const x0 = Math.floor(cx - w / 512), x1 = Math.floor(cx + w / 512);
+    const y0 = Math.floor(cy - h / 512), y1 = Math.floor(cy + h / 512);
+    const max = Math.pow(2, this.z);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+      if (y < 0 || y >= max) continue;
+      const tx = ((x % max) + max) % max;
+      const img = this._tile(tx, y, this.z);
+      const px = x * 256 - cx * 256 + w / 2, py = y * 256 - cy * 256 + h / 2;
+      if (img.complete && img.naturalWidth) ctx.drawImage(img, px, py, 256, 256);
+    }
+    if (this.tecnico && this.destino) {
+      const a = this._px(this.tecnico, w, h), b = this._px(this.destino, w, h);
+      ctx.strokeStyle = '#087f6d'; ctx.lineWidth = 5; ctx.setLineDash([12, 8]);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (this.destino) this._marcador(this._px(this.destino, w, h), '#d92d20', '🏠', 'Você');
+    if (this.tecnico) this._marcador(this._px(this.tecnico, w, h), '#087f6d', '🚗', 'Técnico Leandro');
+  }
+  _marcador(p, cor, icone, rotulo) {
+    const ctx = this.ctx;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 24, 0, Math.PI * 2);
+    ctx.fillStyle = cor; ctx.fill(); ctx.lineWidth = 4; ctx.strokeStyle = '#fff'; ctx.stroke();
+    ctx.font = '22px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(icone, p.x, p.y + 1);
+    ctx.font = 'bold 13px system-ui';
+    const tw = ctx.measureText(rotulo).width + 16;
+    ctx.fillStyle = 'rgba(255,255,255,.95)';
+    ctx.beginPath(); ctx.roundRect(p.x - tw / 2, p.y + 30, tw, 24, 8); ctx.fill();
+    ctx.fillStyle = '#062a33'; ctx.fillText(rotulo, p.x, p.y + 43);
+  }
+  snapshot() {
+    try { this.desenhar(); return this.cv.toDataURL('image/jpeg', 0.82); } catch { return null; }
+  }
+}
+function htmlMapa(id) {
+  return '<div class="mapa-caixa"><canvas id="' + id + '" aria-label="Mapa de ruas"></canvas>' +
+    '<div class="mapa-controles"><button type="button" data-mapa-zoom="1" aria-label="Aproximar">+</button>' +
+    '<button type="button" data-mapa-zoom="-1" aria-label="Afastar">−</button>' +
+    '<button type="button" data-mapa-seguir aria-label="Acompanhar técnico">◎</button></div>' +
+    '<div class="mapa-legenda">🚗 Técnico Leandro &nbsp;·&nbsp; 🏠 Seu endereço &nbsp;·&nbsp; linha tracejada = caminho</div>' +
+    '<div class="mapa-atribuicao">© OpenStreetMap</div></div>';
+}
+function ligarMapa(mapa) {
+  document.querySelectorAll('[data-mapa-zoom]').forEach(b => b.onclick = () => mapa.zoom(Number(b.dataset.mapaZoom)));
+  const seguir = document.querySelector('[data-mapa-seguir]');
+  if (seguir) seguir.onclick = () => { mapa.seguir = true; mapa.definir(mapa.tecnico, mapa.destino); };
+}
+async function geocodificar(endereco) {
+  const url = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=br&q=' + encodeURIComponent(endereco);
+  const r = await fetch(url, { headers: { 'Accept': 'application/json' } });
+  const dados = await r.json();
+  if (!dados.length) return null;
+  return { lat: Number(dados[0].lat), lng: Number(dados[0].lon), rotulo: dados[0].display_name };
+}
+
+/* ---- PDF da OS (gerador próprio, sem biblioteca) ---- */
+function textoPDF(s) {
+  return String(s == null ? '' : s)
+    .replace(/[áàâãä]/g, 'a').replace(/[ÁÀÂÃÄ]/g, 'A').replace(/[éèêë]/g, 'e').replace(/[ÉÈÊË]/g, 'E')
+    .replace(/[íìîï]/g, 'i').replace(/[ÍÌÎÏ]/g, 'I').replace(/[óòôõö]/g, 'o').replace(/[ÓÒÔÕÖ]/g, 'O')
+    .replace(/[úùûü]/g, 'u').replace(/[ÚÙÛÜ]/g, 'U').replace(/ç/g, 'c').replace(/Ç/g, 'C')
+    .replace(/[^\x20-\x7E]/g, ' ').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+}
+function quebrarTexto(s, max) {
+  const palavras = String(s || '').split(/\s+/).filter(Boolean);
+  const linhas = []; let atual = '';
+  for (const p of palavras) {
+    if ((atual + ' ' + p).trim().length > max) { if (atual) linhas.push(atual); atual = p; }
+    else atual = (atual + ' ' + p).trim();
+  }
+  if (atual) linhas.push(atual);
+  return linhas.length ? linhas : [''];
+}
+async function imagemParaJpeg(dataUrl, larguraMax) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      const escala = Math.min(1, (larguraMax || 900) / img.naturalWidth);
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(img.naturalWidth * escala); cv.height = Math.round(img.naturalHeight * escala);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      resolve({ dataUrl: cv.toDataURL('image/jpeg', 0.82), w: cv.width, h: cv.height });
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+async function cartaoEtapa(chamado, etapa) {
+  const cv = document.createElement('canvas'); cv.width = 900; cv.height = 560;
+  const ctx = cv.getContext('2d');
+  const grad = ctx.createLinearGradient(0, 0, 900, 560);
+  grad.addColorStop(0, '#062a33'); grad.addColorStop(1, '#087f6d');
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, 900, 560);
+  ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.beginPath(); ctx.arc(780, 70, 190, 0, Math.PI * 2); ctx.fill();
+  ctx.font = '120px system-ui'; ctx.textAlign = 'center'; ctx.fillText(etapa.icone, 450, 230);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 52px system-ui';
+  ctx.fillText(etapa.nome, 450, 360);
+  ctx.font = '34px system-ui'; ctx.fillStyle = '#c9f7cf';
+  const quando = chamado.etapas && chamado.etapas[etapa.id];
+  ctx.fillText(quando ? fmtDataHora(quando) : 'Etapa registrada no atendimento', 450, 425);
+  ctx.font = '28px system-ui'; ctx.fillStyle = '#d9ece7';
+  ctx.fillText('OS ' + (chamado.osNumero || '') + ' · Chamado ' + chamado.codigo, 450, 495);
+  return { dataUrl: cv.toDataURL('image/jpeg', 0.85), w: 900, h: 560 };
+}
+async function gerarPDFOS(chamado) {
+  const paginas = []; // {linhas:[{texto,tam,negrito,cor,x}], imagens:[{img,x,y,w,h}]}
+  let pagina = { itens: [] }; paginas.push(pagina);
+  let y = 800;
+  const novaPagina = () => { pagina = { itens: [] }; paginas.push(pagina); y = 800; };
+  const linha = (texto, tam, negrito, cor, x) => {
+    if (y < 60) novaPagina();
+    pagina.itens.push({ tipo: 'texto', texto, tam: tam || 11, negrito: !!negrito, cor: cor || '0.06 0.13 0.16', x: x || 48, y });
+    y -= (tam || 11) * 1.45;
+  };
+  const paragrafo = (texto, tam, negrito) => quebrarTexto(texto, 92).forEach(l => linha(l, tam || 11, negrito));
+  const espaco = h => { y -= h || 10; if (y < 60) novaPagina(); };
+  const regua = () => { if (y < 60) novaPagina(); pagina.itens.push({ tipo: 'regua', y }); y -= 14; };
+
+  linha('LEANDRO INFORMATICA & CONSULTORIA', 20, true, '0.02 0.16 0.20');
+  linha(APP.nomeSistema + '  ·  Suporte ' + APP.whatsappTexto, 11, false, '0.03 0.50 0.43');
+  espaco(4); regua();
+  linha('ORDEM DE SERVICO (OS) ' + (chamado.osNumero || '—') + '   ·   Chamado ' + chamado.codigo, 16, true);
+  linha('Status: ' + (STATUS[chamado.status] || chamado.status) + '   ·   Abertura: ' + fmtDataHora(chamado.abertura) +
+    (chamado.etapas && chamado.etapas.conclusao ? '   ·   Finalizacao: ' + fmtDataHora(chamado.etapas.conclusao) : ''), 11);
+  espaco(8);
+  linha('DADOS DO CLIENTE', 13, true, '0.03 0.50 0.43');
+  paragrafo('Nome: ' + chamado.nome + '   ·   WhatsApp: ' + fmtFone(chamado.whatsapp) + (chamado.email ? '   ·   E-mail: ' + chamado.email : ''));
+  paragrafo('Endereco: ' + chamado.endereco + (chamado.cidade ? ' - ' + chamado.cidade : ''));
+  paragrafo('Tipo: ' + chamado.tipo + '   ·   Urgencia: ' + (URGENCIAS[chamado.urgencia] || chamado.urgencia) +
+    (chamado.equipamento ? '   ·   Equipamento: ' + chamado.equipamento : ''));
+  espaco(6);
+  linha('PROBLEMA RELATADO', 13, true, '0.03 0.50 0.43');
+  paragrafo(chamado.problema || '—');
+  if (chamado.observacoes) paragrafo('Observacoes: ' + chamado.observacoes);
+  espaco(6);
+  linha('SERVICO EXECUTADO', 13, true, '0.03 0.50 0.43');
+  paragrafo(chamado.servicoFeito || 'Servico registrado no atendimento.');
+  paragrafo('Valor: ' + fmtMoeda(chamado.valor) + (chamado.garantia ? '   ·   Garantia: ' + chamado.garantia : ''));
+  espaco(6);
+  linha('ETAPAS DO ATENDIMENTO', 13, true, '0.03 0.50 0.43');
+  for (const etapa of ETAPAS) {
+    const quando = chamado.etapas && chamado.etapas[etapa.id];
+    linha((quando ? '[x] ' : '[ ] ') + etapa.nome + (quando ? ' — ' + fmtDataHora(quando) : ''), 11, !!quando);
+  }
+  espaco(6);
+  linha('SLA AUTOMATICO (prazo x realizado)', 13, true, '0.03 0.50 0.43');
+  const nomesSLA = { resposta: 'Primeira resposta', deslocamento: 'Iniciar deslocamento', chegada: 'Chegada', conclusao: 'Conclusao', pdf: 'Envio do PDF' };
+  for (const k of Object.keys(nomesSLA)) {
+    const e = estadoSLA(chamado, k);
+    if (!e) continue;
+    const sit = e.feito ? (e.ok ? 'cumprido em ' + fmtDuracao(e.realizadoMin) : 'ESTOURADO em ' + fmtDuracao(e.excedidoMin))
+      : (e.estourado ? 'ESTOURADO (' + fmtRestante(e.restanteMs) + ')' : 'em andamento (' + fmtRestante(e.restanteMs) + ')');
+    linha(nomesSLA[k] + ': prazo ' + fmtDuracao(e.prazoMin) + ' · limite ' + fmtDataHora(e.limite) + ' · ' + sit,
+      11, !e.ok, e.ok ? undefined : '0.85 0.18 0.13');
+  }
+  if (chamado.pausadoTotalMs || chamado.pausaInicio)
+    paragrafo('Tempo pausado aguardando cliente/peca: ' + fmtDuracao(pausadoMs(chamado) / 60000) + ' (prazos ajustados automaticamente).');
+  espaco(10);
+  linha('Assinatura do cliente: ________________________________   Assinatura do tecnico: ________________________________', 10);
+  espaco(4);
+  linha('A localizacao do tecnico foi exibida somente durante o deslocamento e encerrada na finalizacao.', 9, false, '0.36 0.42 0.45');
+
+  // imagens de cada etapa
+  novaPagina();
+  linha('IMAGENS DE CADA ETAPA', 16, true, '0.02 0.16 0.20');
+  linha('Foto enviada no atendimento ou cartao automatico da etapa, com data e hora.', 10, false, '0.36 0.42 0.45');
+  espaco(8);
+  for (const etapa of ETAPAS) {
+    const foto = chamado.fotos && chamado.fotos[etapa.id];
+    const img = foto ? await imagemParaJpeg(foto, 900) : await cartaoEtapa(chamado, etapa);
+    if (!img) continue;
+    const w = 499, h = Math.min(300, w * img.h / img.w);
+    if (y - h - 34 < 48) novaPagina();
+    linha(etapa.nome + (chamado.etapas && chamado.etapas[etapa.id] ? ' — ' + fmtDataHora(chamado.etapas[etapa.id]) : '') +
+      (foto ? ' (foto do atendimento)' : ' (registro automatico)'), 12, true);
+    pagina.itens.push({ tipo: 'imagem', img, x: 48, y: y - h, w, h });
+    y -= h + 18;
+  }
+
+  // monta o PDF
+  const objetos = [];
+  const addObj = conteudo => { objetos.push(conteudo); return objetos.length; };
+  const idCatalogo = 1, idPaginas = 2, idFonte = 3, idFonteNegrito = 4;
+  objetos[idCatalogo - 1] = ''; objetos[idPaginas - 1] = '';
+  objetos[idFonte - 1] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+  objetos[idFonteNegrito - 1] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
+  const idsPaginas = [];
+  for (const pag of paginas) {
+    const recursosImagens = [];
+    let conteudo = '';
+    for (const item of pag.itens) {
+      if (item.tipo === 'texto') {
+        conteudo += 'BT /' + (item.negrito ? 'F2' : 'F1') + ' ' + item.tam + ' Tf ' + item.cor + ' rg ' +
+          item.x + ' ' + Math.round(item.y) + ' Td (' + textoPDF(item.texto) + ') Tj ET\n';
+      } else if (item.tipo === 'regua') {
+        conteudo += '0.10 0.70 0.42 RG 3 w 48 ' + Math.round(item.y) + ' m 547 ' + Math.round(item.y) + ' l S\n';
+      } else if (item.tipo === 'imagem') {
+        const bytes = unb64(item.img.dataUrl.split(',')[1]);
+        const idImg = addObj({ stream: bytes, dict: '<< /Type /XObject /Subtype /Image /Width ' + item.img.w +
+          ' /Height ' + item.img.h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + bytes.length + ' >>' });
+        const nome = 'Im' + idImg;
+        recursosImagens.push('/' + nome + ' ' + idImg + ' 0 R');
+        conteudo += 'q ' + Math.round(item.w) + ' 0 0 ' + Math.round(item.h) + ' ' + item.x + ' ' + Math.round(item.y) + ' cm /' + nome + ' Do Q\n';
+      }
+    }
+    conteudo += 'BT /F1 8 Tf 0.36 0.42 0.45 rg 48 30 Td (' + textoPDF(APP.marca + ' · ' + APP.nomeSistema + ' · OS ' + (chamado.osNumero || '') + ' · Chamado ' + chamado.codigo) + ') Tj ET\n';
+    const bytesConteudo = new TextEncoder().encode(conteudo);
+    const idConteudo = addObj({ stream: bytesConteudo, dict: '<< /Length ' + bytesConteudo.length + ' >>' });
+    const idPagina = addObj('<< /Type /Page /Parent ' + idPaginas + ' 0 R /MediaBox [0 0 595 842] ' +
+      '/Resources << /Font << /F1 ' + idFonte + ' 0 R /F2 ' + idFonteNegrito + ' 0 R >> ' +
+      (recursosImagens.length ? '/XObject << ' + recursosImagens.join(' ') + ' >>' : '') + ' >> /Contents ' + idConteudo + ' 0 R >>');
+    idsPaginas.push(idPagina);
+  }
+  objetos[idPaginas - 1] = '<< /Type /Pages /Kids [' + idsPaginas.map(i => i + ' 0 R').join(' ') + '] /Count ' + idsPaginas.length + ' >>';
+  objetos[idCatalogo - 1] = '<< /Type /Catalog /Pages ' + idPaginas + ' 0 R >>';
+
+  const partes = []; let tamanho = 0;
+  const empurrar = dados => { const b = typeof dados === 'string' ? new TextEncoder().encode(dados) : dados; partes.push(b); tamanho += b.length; };
+  empurrar('%PDF-1.4\n');
+  const offsets = [0];
+  objetos.forEach((obj, i) => {
+    offsets[i + 1] = tamanho;
+    if (typeof obj === 'string') empurrar((i + 1) + ' 0 obj\n' + obj + '\nendobj\n');
+    else { empurrar((i + 1) + ' 0 obj\n' + obj.dict + '\nstream\n'); empurrar(obj.stream); empurrar('\nendstream\nendobj\n'); }
+  });
+  const inicioXref = tamanho;
+  let xref = 'xref\n0 ' + (objetos.length + 1) + '\n0000000000 65535 f \n';
+  for (let i = 1; i <= objetos.length; i++) xref += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  empurrar(xref + 'trailer\n<< /Size ' + (objetos.length + 1) + ' /Root ' + idCatalogo + ' 0 R >>\nstartxref\n' + inicioXref + '\n%%EOF');
+  return new Blob(partes, { type: 'application/pdf' });
+}
+async function baixarPDFOS(chamado) {
+  toast('Gerando o PDF da OS…');
+  const blob = await gerarPDFOS(chamado);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'OS-' + (chamado.osNumero || chamado.codigo) + '-chamado-' + chamado.codigo + '.pdf';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 8000);
+  return blob;
+}
+
+/* ---- telas ---- */
+let temporizadores = [];
+function limparTemporizadores() { temporizadores.forEach(clearInterval); temporizadores = []; }
+function aCada(ms, fn) { temporizadores.push(setInterval(fn, ms)); }
+function marcarMenu(rota) {
+  document.querySelectorAll('.menu a').forEach(a => a.classList.toggle('ativo', a.getAttribute('href') === '#' + rota));
+}
+function vistaInicio() {
+  marcarMenu('inicio');
+  appEl().innerHTML =
+  '<section class="hero"><div class="hero-in"><div>' +
+    '<span class="selo">✦ ' + APP.nomeSistema + '</span>' +
+    '<h1>Suporte de informática <em>acompanhado</em>, do chamado ao PDF.</h1>' +
+    '<p>Abra seu chamado, receba o número da OS e acompanhe cada etapa com SLA automático. ' +
+    'Quando o técnico sair para o seu atendimento, você recebe um link e vê o deslocamento no mapa até ele chegar. ' +
+    'Ao finalizar, a localização some e você recebe o PDF completo do atendimento.</p>' +
+    '<div class="hero-acoes"><a class="btn btn-primario btn-grande" href="#chamado">📩 Abrir chamado agora</a>' +
+    '<a class="btn btn-zap btn-grande" target="_blank" rel="noopener" href="https://wa.me/' + APP.whatsapp + '">💬 WhatsApp ' + APP.whatsappTexto + '</a></div>' +
+  '</div><div class="hero-logo"><img src="logo.png" alt="Leandro Informática e Consultoria">' +
+    '<p>Notebook e microcomputador · Windows e Linux · produtos e serviços</p></div></div></section>' +
+  '<div class="wrap">' +
+    '<div class="faixa">' +
+      '<div class="indicador"><b>OS na hora</b><span>número do chamado e ordem de serviço gerados ao abrir</span></div>' +
+      '<div class="indicador"><b>SLA automático</b><span>prazo de cada atividade calculado pela urgência</span></div>' +
+      '<div class="indicador"><b>Mapa ao vivo</b><span>você vê o técnico a caminho, com distância e tempo</span></div>' +
+      '<div class="indicador"><b>PDF final</b><span>OS completa com imagem de cada etapa do atendimento</span></div>' +
+    '</div>' +
+    '<h2 class="titulo" id="servicos">Serviços</h2><p class="subtitulo">Atendimento para casa e empresa, presencial ou remoto, com registro profissional de cada etapa.</p>' +
+    '<div class="grade">' +
+      cartaoServico('💻', 'Notebooks e computadores', 'Manutenção, formatação, troca de peças, SSD, memória, limpeza e desempenho em Windows e Linux.') +
+      cartaoServico('🌐', 'Redes e Wi-Fi', 'Instalação e configuração de rede, roteadores, cabeamento, fibra óptica e Wi-Fi que cobre a casa ou a empresa.') +
+      cartaoServico('🏢', 'Suporte para empresas', 'Consultoria, estações de trabalho, backup, segurança e atendimento programado com OS e SLA.') +
+      cartaoServico('🛡️', 'Segurança e backup', 'Antivírus, remoção de vírus, cópia de segurança dos seus arquivos e orientação para não perder nada.') +
+      cartaoServico('🖨️', 'Impressoras e periféricos', 'Instalação, compartilhamento em rede, drivers e manutenção de impressoras e acessórios.') +
+      cartaoServico('📺', 'TV, câmeras e automação', 'Configuração de Smart TV, câmeras IP, aplicativos e equipamentos conectados da sua casa ou empresa.') +
+    '</div>' +
+    '<h2 class="titulo">Como funciona o atendimento</h2><p class="subtitulo">Transparência total: você sabe em que etapa o seu chamado está, sem precisar ficar perguntando.</p>' +
+    '<div class="passos">' +
+      passo(1, 'Você abre o chamado', 'Preenche nome, endereço e problema. A OS nasce na hora, com número e código de acompanhamento.') +
+      passo(2, 'SLA começa a contar', 'Cada atividade ganha prazo automático conforme a urgência: resposta, saída, chegada e conclusão.') +
+      passo(3, 'Técnico em deslocamento', 'Ao sair, o técnico ativa o deslocamento e você recebe o link para acompanhar no mapa.') +
+      passo(4, 'Chegada e serviço', 'Você vê a distância e o tempo estimado até a chegada. O serviço é registrado com fotos das etapas.') +
+      passo(5, 'PDF do atendimento', 'Ao finalizar, a localização sai do ar e você recebe o PDF da OS com imagens de cada etapa.') +
+    '</div>' +
+    '<div class="destaque"><div><h3>Precisa de suporte agora?</h3>' +
+    '<p>Abra o chamado em menos de um minuto ou chame no WhatsApp. Se for urgente, escolha “Parou tudo” e o SLA aperta automaticamente.</p></div>' +
+    '<a class="btn btn-primario btn-grande" href="#chamado">Abrir chamado</a></div>' +
+  '</div>';
+}
+function cartaoServico(icone, titulo, texto) {
+  return '<article class="cartao"><div class="icone">' + icone + '</div><h3>' + titulo + '</h3><p>' + texto + '</p></article>';
+}
+function passo(n, titulo, texto) {
+  return '<article class="passo"><b class="num">' + n + '</b><h3>' + titulo + '</h3><p>' + texto + '</p></article>';
+}
+
+function vistaChamado() {
+  marcarMenu('chamado');
+  const salvo = LS.get('cliente', {});
+  appEl().innerHTML =
+  '<div class="pagina-titulo"><span class="selo" style="background:#e7f7ee;color:#14532d;border-color:#bfe6cf">📩 Novo atendimento</span>' +
+  '<h1>Abrir chamado de suporte</h1><p>Preencha os dados. Ao enviar, sua <strong>OS é gerada na hora</strong>, o <strong>SLA de cada etapa começa a contar automaticamente</strong> e você recebe o código para acompanhar.</p></div>' +
+  '<div class="wrap"><form class="formulario" id="form-chamado"><div class="campos">' +
+    campo('nome', 'Seu nome *', '<input name="nome" required autocomplete="name" value="' + esc(salvo.nome || '') + '" placeholder="Ex.: Maria Silva">') +
+    campo('whatsapp', 'WhatsApp *', '<input name="whatsapp" required inputmode="tel" autocomplete="tel" value="' + esc(salvo.whatsapp || '') + '" placeholder="(21) 99999-9999">', 'É para este número que vai o link do mapa quando o técnico sair.') +
+    campo('email', 'E-mail (opcional)', '<input name="email" type="email" autocomplete="email" value="' + esc(salvo.email || '') + '" placeholder="voce@email.com">') +
+    campo('equipamento', 'Equipamento', '<input name="equipamento" placeholder="Ex.: Notebook Dell, PC da recepção, rede Wi-Fi">') +
+    '<div class="campo largo"><label>Tipo de atendimento</label><div class="opcoes">' +
+      opcao('tipo', 'presencial', '🏠 Presencial', 'O técnico vai até você', true) +
+      opcao('tipo', 'remoto', '🖥️ Remoto', 'Atendimento pela internet') +
+      opcao('tipo', 'empresa', '🏢 Empresa', 'Atendimento corporativo') +
+    '</div></div>' +
+    campo('endereco', 'Endereço do atendimento *', '<input name="endereco" required autocomplete="street-address" value="' + esc(salvo.endereco || '') + '" placeholder="Rua, número, bairro">', 'Usado para o técnico chegar e para você acompanhar no mapa.') +
+    campo('cidade', 'Cidade / UF', '<input name="cidade" value="' + esc(salvo.cidade || 'Rio de Janeiro / RJ') + '">') +
+    '<div class="campo largo"><label>Urgência — define o SLA automático</label><div class="opcoes">' +
+      opcao('urgencia', 'normal', '🟢 Normal', 'Resposta em até 2h · conclusão em 24h', true) +
+      opcao('urgencia', 'urgente', '🟡 Urgente', 'Resposta em até 30 min · conclusão em 8h') +
+      opcao('urgencia', 'parou', '🔴 Parou tudo', 'Resposta em até 15 min · conclusão em 4h') +
+    '</div></div>' +
+    '<div class="campo largo"><label for="problema">Descreva o problema *</label>' +
+      '<textarea id="problema" name="problema" required placeholder="Ex.: O notebook não liga depois da queda de energia. Preciso dos arquivos de trabalho."></textarea></div>' +
+    campo('observacoes', 'Observações (opcional)', '<input name="observacoes" placeholder="Ex.: portaria, horário melhor, ponto de referência">', '', true) +
+    '<div class="campo largo"><label>Foto do problema (opcional)</label>' +
+      '<input type="file" id="foto-abertura" accept="image/*"><small>A foto entra na OS e no PDF final do atendimento.</small></div>' +
+  '</div>' +
+  '<div class="aviso aviso-info">🔒 Não envie senha de computador, banco ou e-mail neste formulário. A localização do técnico só aparece para você durante o deslocamento e some ao finalizar o chamado.</div>' +
+  '<div class="acoes"><button class="btn btn-primario btn-grande" type="submit" id="btn-enviar">Enviar chamado e gerar OS</button>' +
+  '<a class="btn btn-zap btn-grande" target="_blank" rel="noopener" href="https://wa.me/' + APP.whatsapp + '">Prefiro chamar no WhatsApp</a></div>' +
+  '<div id="resultado-chamado"></div></form></div>';
+  $('#form-chamado').addEventListener('submit', enviarChamado);
+}
+function campo(nome, rotulo, controle, ajuda, largo) {
+  return '<div class="campo' + (largo ? ' largo' : '') + '"><label for="f-' + nome + '">' + rotulo + '</label>' +
+    controle.replace('<input', '<input id="f-' + nome + '"') + (ajuda ? '<small>' + ajuda + '</small>' : '') + '</div>';
+}
+function opcao(nome, valor, titulo, texto, marcado) {
+  return '<label class="opcao"><input type="radio" name="' + nome + '" value="' + valor + '"' + (marcado ? ' checked' : '') + '><b>' + titulo + '</b><span>' + texto + '</span></label>';
+}
+async function lerFotoArquivo(input) {
+  const arquivo = input && input.files && input.files[0];
+  if (!arquivo) return null;
+  const dataUrl = await new Promise((resolve, reject) => {
+    const leitor = new FileReader();
+    leitor.onload = () => resolve(leitor.result); leitor.onerror = reject;
+    leitor.readAsDataURL(arquivo);
+  });
+  const img = await imagemParaJpeg(dataUrl, 1100);
+  return img ? img.dataUrl : null;
+}
+async function enviarChamado(ev) {
+  ev.preventDefault();
+  const form = ev.target, btn = $('#btn-enviar');
+  const dados = Object.fromEntries(new FormData(form).entries());
+  if (soDigitos(dados.whatsapp).length < 10) { toast('Confira o WhatsApp com DDD.'); return; }
+  btn.disabled = true; btn.textContent = 'Gerando OS e enviando…';
+  try {
+    const chamado = novoChamado(dados);
+    const foto = await lerFotoArquivo($('#foto-abertura'));
+    if (foto) chamado.fotos.abertura = foto;
+    if (chamado.tipo !== 'remoto') {
+      try { chamado.destino = await geocodificar(chamado.endereco + ', ' + chamado.cidade); } catch {}
+    }
+    LS.set('cliente', { nome: chamado.nome, whatsapp: chamado.whatsapp, email: chamado.email, endereco: chamado.endereco, cidade: chamado.cidade });
+    const meus = LS.get('meusChamados', []);
+    meus.unshift({ codigo: chamado.codigo, token: chamado.token, abertura: chamado.abertura });
+    LS.set('meusChamados', meus.slice(0, 20));
+    // caixa de entrada do técnico (canal gratuito em tempo real)
+    const topico = await topicoCaixa();
+    mqtt.publicar(topico, await cifrar({ tipo: 'novo-chamado', em: agora(), chamado }, SENHA_CANAL), { qos: 1, retain: false });
+    await publicarEstado(chamado);
+    const link = linkCliente(chamado);
+    $('#resultado-chamado').innerHTML =
+      '<div class="aviso aviso-ok"><strong>✅ Chamado aberto e OS gerada!</strong><br>' +
+      'Guarde seu código de acompanhamento. Quando o técnico sair para o seu atendimento, você recebe o link do mapa neste WhatsApp e também pode abrir pelo código abaixo.</div>' +
+      '<div class="codigo-grande">' + esc(chamado.codigo) + '</div>' +
+      '<div class="link-copiar"><input readonly id="link-acompanhar" value="' + esc(link) + '">' +
+      '<button type="button" class="btn btn-escuro" id="btn-copiar-link">Copiar link</button></div>' +
+      '<div class="acoes"><a class="btn btn-primario btn-grande" href="#acompanhar?c=' + encodeURIComponent(chamado.codigo) + '&k=' + encodeURIComponent(chamado.token) + '">Acompanhar meu chamado</a></div>' +
+      htmlSLA(chamado);
+    $('#btn-copiar-link').onclick = () => copiar(link);
+    btn.textContent = 'Chamado enviado ✓';
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+  } catch (e) {
+    console.error(e);
+    toast('Não consegui enviar agora. Confira a internet e tente de novo.');
+    btn.disabled = false; btn.textContent = 'Enviar chamado e gerar OS';
+  }
+}
+function copiar(texto) {
+  if (navigator.clipboard) navigator.clipboard.writeText(texto).then(() => toast('Link copiado!'));
+  else toast(texto);
+}
+function htmlSLA(chamado) {
+  const nomes = { resposta: 'Primeira resposta', deslocamento: 'Iniciar deslocamento', chegada: 'Chegada ao local', conclusao: 'Conclusão do chamado', pdf: 'Envio do PDF da OS' };
+  let html = '<div class="cartao" style="margin-top:16px"><h3>⏱️ SLA automático de cada atividade</h3>' +
+    '<p style="margin-bottom:8px">Prazos calculados pela urgência <strong>' + esc(URGENCIAS[chamado.urgencia]) + '</strong>' +
+    (chamado.pausaInicio ? ' · <strong style="color:var(--amber)">pausado: ' + esc(chamado.pausaMotivo || 'aguardando') + '</strong>' : '') + '</p>';
+  for (const k of Object.keys(nomes)) {
+    const e = estadoSLA(chamado, k);
+    if (!e) continue;
+    const classe = e.feito ? (e.ok ? 'sla-ok' : 'sla-estourado') : (e.estourado ? 'sla-estourado' : e.alerta ? 'sla-atencao' : 'sla-ok');
+    const situacao = e.feito
+      ? (e.ok ? '✅ cumprido em ' + fmtDuracao(e.realizadoMin) : '🔴 estourado em ' + fmtDuracao(e.excedidoMin))
+      : (e.estourado ? '🔴 ' + fmtRestante(e.restanteMs) : (e.alerta ? '🟡 ' : '🟢 ') + fmtRestante(e.restanteMs));
+    html += '<div class="sla-item"><div class="sla-cab"><b>' + nomes[k] + '</b>' +
+      '<span class="sla-mini ' + classe + '">' + situacao + '</span></div>' +
+      '<small style="color:var(--mut)">Prazo: ' + fmtDuracao(e.prazoMin) + ' · limite: ' + fmtDataHora(e.limite) + '</small>' +
+      '<div class="barra"><i class="' + (e.estourado || (e.feito && !e.ok) ? 'estourado' : e.alerta ? 'atencao' : '') + '" style="width:' + e.pct + '%"></i></div></div>';
+  }
+  return html + '</div>';
+}
+function htmlLinhaTempo(chamado) {
+  let html = '<ul class="linha-tempo">';
+  const ordem = ETAPAS.map(e => e.id);
+  const atualIdx = ordem.findIndex(id => !(chamado.etapas && chamado.etapas[id]));
+  ETAPAS.forEach((etapa, i) => {
+    const quando = chamado.etapas && chamado.etapas[etapa.id];
+    const classe = quando ? 'feito' : (i === atualIdx ? 'atual' : '');
+    html += '<li class="' + classe + '"><span class="ponto">' + (quando ? '✓' : etapa.icone) + '</span><div><b>' + etapa.nome + '</b>' +
+      '<small>' + (quando ? fmtDataHora(quando) : (i === atualIdx ? 'Etapa atual' : 'Aguardando')) + '</small></div></li>';
+  });
+  return html + '</ul>';
+}
+
+function vistaConsultar() {
+  marcarMenu('consultar');
+  const meus = LS.get('meusChamados', []);
+  appEl().innerHTML =
+  '<div class="pagina-titulo"><span class="selo" style="background:#e7f7ee;color:#14532d;border-color:#bfe6cf">🔎 Acompanhamento</span>' +
+  '<h1>Acompanhar meu chamado</h1><p>Use o link que você recebeu ou abra um dos chamados deste aparelho. Durante o deslocamento, o mapa mostra o técnico a caminho.</p></div>' +
+  '<div class="wrap"><div class="formulario"><h3 style="margin-top:0;color:var(--navy)">Chamados neste aparelho</h3>' +
+  (meus.length ? meus.map(m =>
+    '<div class="sla-item"><div class="sla-cab"><b>Chamado ' + esc(m.codigo) + '</b><span style="color:var(--mut)">' + fmtDataHora(m.abertura) + '</span></div>' +
+    '<div class="acoes"><a class="btn btn-primario" href="#acompanhar?c=' + encodeURIComponent(m.codigo) + '&k=' + encodeURIComponent(m.token) + '">Abrir acompanhamento</a></div></div>').join('')
+    : '<div class="vazio"><div class="icone">📩</div><p>Nenhum chamado aberto neste aparelho ainda.</p><a class="btn btn-primario" href="#chamado">Abrir chamado</a></div>') +
+  '<div class="aviso aviso-info">Recebeu o link pelo WhatsApp? É só tocar nele: ele abre direto o acompanhamento do seu chamado, sem senha.</div>' +
+  '</div></div>';
+}
+
+let clienteAtual = null; // {codigo, token, chamado, mapa}
+async function vistaAcompanhar(params) {
+  marcarMenu('consultar');
+  const codigo = params.get('c') || '', token = params.get('k') || '';
+  clienteAtual = { codigo, token, chamado: null, mapa: null };
+  appEl().innerHTML =
+  '<div class="pagina-titulo"><span class="selo" style="background:#e7f7ee;color:#14532d;border-color:#bfe6cf">📍 Acompanhamento do chamado</span>' +
+  '<h1>Chamado ' + esc(codigo || '—') + '</h1><p id="acomp-sub">Conectando ao atendimento…</p></div>' +
+  '<div class="wrap"><div id="acomp-corpo"><div class="vazio"><div class="icone">⏳</div><p>Buscando o seu chamado…</p></div></div></div>';
+  if (!codigo || !token) {
+    $('#acomp-corpo').innerHTML = '<div class="aviso aviso-erro">Este link está incompleto. Abra o link exatamente como recebeu no WhatsApp ou fale com o suporte ' + APP.whatsappTexto + '.</div>';
+    return;
+  }
+  const topico = await topicoChamado(codigo, token);
+  mqtt.assinar(topico, async payload => {
+    try {
+      const msg = await decifrar(payload, token);
+      if (!clienteAtual || clienteAtual.codigo !== codigo) return;
+      if (msg.tipo === 'estado' && msg.chamado) {
+        if (!clienteAtual.chamado || (msg.chamado.atualizadoEm || 0) >= (clienteAtual.chamado.atualizadoEm || 0)) {
+          clienteAtual.chamado = msg.chamado;
+          desenharAcompanhamento();
+        }
+      } else if (msg.tipo === 'localizacao' && clienteAtual.chamado && clienteAtual.chamado.status === 'deslocamento') {
+        clienteAtual.chamado.localizacao = msg.localizacao;
+        atualizarMapaCliente();
+      }
+    } catch {}
+  });
+  aCada(30000, () => { if (clienteAtual && clienteAtual.chamado) desenharAcompanhamento(true); });
+  setTimeout(() => {
+    if (clienteAtual && clienteAtual.codigo === codigo && !clienteAtual.chamado) {
+      const corpo = $('#acomp-corpo');
+      if (corpo) corpo.innerHTML = '<div class="aviso aviso-alerta"><strong>Ainda não recebi as informações deste chamado.</strong><br>' +
+        'Confira a internet e aguarde alguns segundos. Se o chamado acabou de ser aberto, o técnico ainda vai confirmar o recebimento. ' +
+        'Qualquer dúvida, chame no WhatsApp <a target="_blank" rel="noopener" href="https://wa.me/' + APP.whatsapp + '">' + APP.whatsappTexto + '</a> informando o código <strong>' + esc(codigo) + '</strong>.</div>';
+    }
+  }, 12000);
+}
+function desenharAcompanhamento(manterMapa) {
+  const chamado = clienteAtual.chamado;
+  if (!chamado) return;
+  const sub = $('#acomp-sub');
+  if (sub) sub.innerHTML = 'OS <strong>' + esc(chamado.osNumero || 'a confirmar') + '</strong> · ' + esc(chamado.nome) +
+    ' · <span class="status st-' + chamado.status + '">' + esc(STATUS[chamado.status] || chamado.status) + '</span>';
+  const corpo = $('#acomp-corpo');
+  if (!corpo) return;
+  let topo = '';
+  if (chamado.status === 'deslocamento') {
+    topo = '<div class="aviso aviso-alerta" style="font-size:17px"><strong>🚗 O técnico está em deslocamento para o seu atendimento.</strong><br>' +
+      'Acompanhe abaixo, em tempo real, até ele chegar. A localização sai do ar assim que o chamado for finalizado.</div>' +
+      htmlMapa('mapa-cliente') + '<div class="chegada" id="chegada-info"></div>';
+  } else if (chamado.status === 'finalizado') {
+    topo = '<div class="aviso aviso-ok" style="font-size:17px"><strong>✅ Atendimento finalizado. Obrigado pela confiança!</strong><br>' +
+      '🔒 Localização encerrada: o mapa saiu do ar e o técnico não é mais acompanhado.</div>' +
+      '<div class="cartao"><h3>📄 PDF do atendimento</h3><p>Baixe a OS completa, com dados, etapas, SLA e imagem de cada etapa.</p>' +
+      '<div class="acoes"><button class="btn btn-primario btn-grande" id="btn-pdf-cliente">Baixar PDF da OS</button>' +
+      '<a class="btn btn-zap" target="_blank" rel="noopener" href="https://wa.me/' + APP.whatsapp + '?text=' + encodeURIComponent('Olá, Leandro! Sobre o chamado ' + chamado.codigo + ' (OS ' + (chamado.osNumero || '') + '), obrigado pelo atendimento.') + '">Falar com o técnico</a></div>' +
+      '<h3>Como foi o atendimento?</h3><div class="estrelas" id="estrelas">' +
+      [1,2,3,4,5].map(n => '<button type="button" data-nota="' + n + '" class="' + (chamado.avaliacao >= n ? 'marcada' : '') + '" aria-label="' + n + ' estrelas">★</button>').join('') +
+      '</div><p id="avaliacao-txt">' + (chamado.avaliacao ? 'Sua avaliação: ' + chamado.avaliacao + ' de 5. Obrigado!' : 'Toque nas estrelas para avaliar.') + '</p></div>';
+  } else if (chamado.status === 'chegou' || chamado.status === 'servico') {
+    topo = '<div class="aviso aviso-info" style="font-size:17px"><strong>📍 O técnico chegou e o atendimento está em andamento.</strong><br>O mapa de deslocamento foi encerrado.</div>';
+  } else if (chamado.status === 'cancelado') {
+    topo = '<div class="aviso aviso-erro"><strong>Este chamado foi cancelado.</strong> Se precisar, abra um novo chamado ou chame no WhatsApp ' + APP.whatsappTexto + '.</div>';
+  } else {
+    topo = '<div class="aviso aviso-info" style="font-size:17px"><strong>📩 Chamado recebido.</strong><br>' +
+      'Assim que o técnico sair para o seu endereço, esta tela passa a mostrar o deslocamento no mapa, com distância e tempo de chegada.</div>';
+  }
+  corpo.innerHTML = topo +
+    '<div class="detalhe" style="margin-top:18px"><div>' +
+      '<div class="cartao"><h3>Etapas do atendimento</h3>' + htmlLinhaTempo(chamado) + '</div>' +
+      htmlSLA(chamado) +
+    '</div><div>' +
+      '<div class="cartao"><h3>Dados da OS</h3>' +
+      '<p><strong>OS:</strong> ' + esc(chamado.osNumero || 'a confirmar') + ' · <strong>Chamado:</strong> ' + esc(chamado.codigo) + '<br>' +
+      '<strong>Cliente:</strong> ' + esc(chamado.nome) + '<br><strong>Endereço:</strong> ' + esc(chamado.endereco) + (chamado.cidade ? ' - ' + esc(chamado.cidade) : '') + '<br>' +
+      '<strong>Tipo:</strong> ' + esc(chamado.tipo) + ' · <strong>Urgência:</strong> ' + esc(URGENCIAS[chamado.urgencia] || chamado.urgencia) + '<br>' +
+      (chamado.equipamento ? '<strong>Equipamento:</strong> ' + esc(chamado.equipamento) + '<br>' : '') +
+      '<strong>Problema:</strong> ' + esc(chamado.problema) + '</p>' +
+      (chamado.servicoFeito ? '<p style="margin-top:10px"><strong>Serviço executado:</strong> ' + esc(chamado.servicoFeito) + '<br><strong>Valor:</strong> ' + esc(fmtMoeda(chamado.valor)) +
+        (chamado.garantia ? ' · <strong>Garantia:</strong> ' + esc(chamado.garantia) : '') + '</p>' : '') +
+      '<div class="acoes"><a class="btn btn-zap" target="_blank" rel="noopener" href="https://wa.me/' + APP.whatsapp + '?text=' +
+        encodeURIComponent('Olá, Leandro! Sou ' + chamado.nome + ', do chamado ' + chamado.codigo + '.') + '">💬 Falar com o técnico</a></div></div>' +
+    '</div></div>';
+  if (chamado.status === 'deslocamento') {
+    clienteAtual.mapa = new Mapa($('#mapa-cliente'), { centro: chamado.destino || chamado.localizacao || undefined });
+    ligarMapa(clienteAtual.mapa);
+    atualizarMapaCliente();
+  } else clienteAtual.mapa = null;
+  const btnPdf = $('#btn-pdf-cliente');
+  if (btnPdf) btnPdf.onclick = () => baixarPDFOS(chamado);
+  document.querySelectorAll('#estrelas button').forEach(b => b.onclick = async () => {
+    chamado.avaliacao = Number(b.dataset.nota);
+    desenharAcompanhamento();
+    const topico = await topicoChamado(clienteAtual.codigo, clienteAtual.token);
+    mqtt.publicar(topico, await cifrar({ tipo: 'avaliacao', em: agora(), nota: chamado.avaliacao }, clienteAtual.token), { qos: 1 });
+    toast('Avaliação enviada. Obrigado!');
+  });
+}
+function atualizarMapaCliente() {
+  const chamado = clienteAtual && clienteAtual.chamado;
+  if (!chamado || chamado.status !== 'deslocamento') return;
+  if (clienteAtual.mapa) clienteAtual.mapa.definir(chamado.localizacao, chamado.destino);
+  const info = $('#chegada-info');
+  if (!info) return;
+  const km = haversineKm(chamado.localizacao, chamado.destino);
+  const eta = etaMinutos(km, chamado.localizacao && chamado.localizacao.velocidadeKmh);
+  const chegada = eta ? new Date(agora() + eta * 60000) : null;
+  const slaChegada = estadoSLA(chamado, 'chegada');
+  info.innerHTML =
+    '<div class="indicador"><b>' + (km == null ? '—' : km < 1 ? Math.round(km * 1000) + ' m' : km.toFixed(1).replace('.', ',') + ' km') + '</b><span>distância do técnico</span></div>' +
+    '<div class="indicador"><b>' + (eta == null ? '—' : eta + ' min') + '</b><span>tempo estimado de chegada</span></div>' +
+    '<div class="indicador"><b>' + (chegada ? fmtHora(chegada.getTime()) : '—') + '</b><span>chegada prevista' +
+      (slaChegada && !slaChegada.feito ? ' · SLA: ' + fmtRestante(slaChegada.restanteMs) : '') + '</span></div>';
+}
+
+/* ---- painel do técnico ---- */
+let filtroPainel = 'todos';
+let gpsWatch = null, gpsChamadoId = null, ultimoEnvioGPS = 0;
+function tecnicoLiberado() { return sessionStorage.getItem('lic360:tecnico') === '1'; }
+async function vistaPainel() {
+  marcarMenu('painel');
+  if (!tecnicoLiberado()) {
+    const temPin = !!LS.get('pinTecnico', null);
+    appEl().innerHTML =
+    '<div class="pagina-titulo"><span class="selo" style="background:#e7f7ee;color:#14532d;border-color:#bfe6cf">🔐 Área do técnico</span>' +
+    '<h1>Painel do técnico</h1><p>' + (temPin ? 'Digite seu PIN para entrar.' : 'Primeiro acesso: crie um PIN de 4 a 8 números para proteger o painel neste aparelho.') + '</p></div>' +
+    '<div class="wrap"><form class="formulario" id="form-pin" style="max-width:480px">' +
+    '<div class="campo"><label for="pin">PIN do técnico</label><input id="pin" inputmode="numeric" autocomplete="off" type="password" minlength="4" maxlength="8" required placeholder="••••"></div>' +
+    '<div class="acoes"><button class="btn btn-primario btn-grande" type="submit">' + (temPin ? 'Entrar no painel' : 'Criar PIN e entrar') + '</button></div>' +
+    '<p style="color:var(--mut)">O PIN fica só neste aparelho. Os chamados recebidos também ficam guardados aqui; use sempre o mesmo celular/computador no atendimento.</p></form></div>';
+    $('#form-pin').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const pin = $('#pin').value.trim();
+      const hash = await sha256hex('lic360-pin:' + pin);
+      if (!temPin) { LS.set('pinTecnico', hash); }
+      else if (LS.get('pinTecnico', null) !== hash) { toast('PIN incorreto.'); return; }
+      sessionStorage.setItem('lic360:tecnico', '1');
+      vistaPainel();
+    });
+    return;
+  }
+  assinarCaixaEntrada();
+  desenharPainel();
+  aCada(30000, () => { if (location.hash.startsWith('#painel')) desenharPainel(true); });
+}
+let caixaAssinada = false;
+async function assinarCaixaEntrada() {
+  if (caixaAssinada) return;
+  caixaAssinada = true;
+  const topico = await topicoCaixa();
+  mqtt.assinar(topico, async payload => {
+    try {
+      const msg = await decifrar(payload, SENHA_CANAL);
+      if (msg.tipo === 'novo-chamado' && msg.chamado) {
+        const existente = lerChamados().find(c => normalizarCodigo(c.codigo) === normalizarCodigo(msg.chamado.codigo));
+        if (!existente) {
+          const chamado = msg.chamado;
+          if (!chamado.osNumero) chamado.osNumero = proximoOS();
+          upsertChamado(chamado);
+          await publicarEstado(chamado);
+          toast('📩 Novo chamado ' + chamado.codigo + ' de ' + chamado.nome);
+          if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+          if (location.hash.startsWith('#painel')) desenharPainel(true);
+        }
+      }
+    } catch {}
+  });
+}
+function desenharPainel(manterFiltro) {
+  const chamados = lerChamados().slice().sort((a, b) =>
+    (riscoSLA(b) - riscoSLA(a)) || (b.abertura - a.abertura));
+  const abertos = chamados.filter(c => !['finalizado', 'cancelado'].includes(c.status));
+  const emRisco = abertos.filter(c => riscoSLA(c) >= 2);
+  const estourados = abertos.filter(c => riscoSLA(c) === 3);
+  const hoje = chamados.filter(c => new Date(c.abertura).toDateString() === new Date().toDateString());
+  const filtrados = chamados.filter(c => {
+    if (filtroPainel === 'todos') return true;
+    if (filtroPainel === 'abertos') return !['finalizado', 'cancelado'].includes(c.status);
+    if (filtroPainel === 'risco') return riscoSLA(c) >= 2;
+    return c.status === filtroPainel;
+  });
+  appEl().innerHTML =
+  '<div class="wrap" style="padding-top:26px">' +
+  '<div class="painel-topo"><img src="simbolo.png" alt="" style="width:92px;height:52px;object-fit:contain">' +
+  '<div><h2>Painel do técnico — ' + APP.nomeSistema + '</h2><small style="color:var(--mut)">Chamados ordenados por risco de SLA · atualização automática · v' + APP.versao + '</small></div>' +
+  '<span style="margin-left:auto" class="acoes">' +
+  '<button class="btn btn-linha" id="btn-teste">🧪 Chamado de teste</button>' +
+  '<button class="btn btn-linha" id="btn-sair">Sair</button></span></div>' +
+  '<div class="indicadores">' +
+    indicador(chamados.length, 'chamados no total') +
+    indicador(abertos.length, 'em aberto') +
+    indicador(hoje.length, 'abertos hoje') +
+    indicador(emRisco.length, 'SLA em atenção', emRisco.length ? 'atencao' : '') +
+    indicador(estourados.length, 'SLA estourado', estourados.length ? 'risco' : '') +
+  '</div>' +
+  '<div class="filtros">' +
+    [['todos', 'Todos'], ['abertos', 'Em aberto'], ['novo', 'Novos'], ['deslocamento', 'Em deslocamento'], ['risco', '⚠️ SLA em risco'], ['finalizado', 'Finalizados']]
+    .map(([v, r]) => '<button class="chip' + (filtroPainel === v ? ' ativo' : '') + '" data-filtro="' + v + '">' + r + '</button>').join('') +
+  '</div>' +
+  (filtrados.length ?
+    '<div class="tabela-wrap"><table><thead><tr><th>OS / Chamado</th><th>Cliente</th><th>Problema</th><th>Status</th><th>Urgência</th><th>SLA da próxima etapa</th><th>Abertura</th></tr></thead><tbody>' +
+    filtrados.map(c => {
+      const prox = proximaEtapaSLA(c);
+      const slaHtml = ['finalizado', 'cancelado'].includes(c.status) ? '<span class="sla-mini sla-ok">encerrado</span>'
+        : prox ? '<span class="sla-mini ' + (prox.sla.estourado ? 'sla-estourado' : prox.sla.alerta ? 'sla-atencao' : 'sla-ok') + '">' +
+          esc(prox.etapa.nome) + ': ' + fmtRestante(prox.sla.restanteMs) + '</span>'
+        : '<span class="sla-mini sla-ok">em dia</span>';
+      return '<tr class="clicavel" data-abrir="' + esc(c.id) + '"><td><strong>OS ' + esc(c.osNumero || '—') + '</strong><br>' + esc(c.codigo) + '</td>' +
+        '<td><strong>' + esc(c.nome) + '</strong><br>' + esc(fmtFone(c.whatsapp)) + '<br><small>' + esc(c.endereco) + '</small></td>' +
+        '<td>' + esc(c.problema.slice(0, 90)) + (c.problema.length > 90 ? '…' : '') + '</td>' +
+        '<td><span class="status st-' + c.status + '">' + esc(STATUS[c.status] || c.status) + '</span>' +
+        (c.pausaInicio ? '<br><small style="color:var(--amber);font-weight:700">⏸️ pausado</small>' : '') + '</td>' +
+        '<td class="urgencia urg-' + c.urgencia + '">' + esc(URGENCIAS[c.urgencia] || c.urgencia) + '</td>' +
+        '<td>' + slaHtml + '</td><td>' + fmtDataHora(c.abertura) + '</td></tr>';
+    }).join('') + '</tbody></table></div>'
+    : '<div class="vazio"><div class="icone">📭</div><p>Nenhum chamado aqui ainda. Quando um cliente abrir pelo site, ele aparece nesta lista automaticamente — deixe esta página aberta no seu aparelho.</p></div>') +
+  '<div class="aviso aviso-info">📱 <strong>Como funciona:</strong> deixe o painel aberto para receber chamados novos. Ao tocar em <strong>“Iniciar deslocamento”</strong>, o celular pede a localização, o cliente recebe o link do mapa e acompanha você até a chegada. Ao <strong>finalizar</strong>, a localização some da tela do cliente e o PDF da OS é gerado.</div>' +
+  '</div>';
+  document.querySelectorAll('[data-filtro]').forEach(b => b.onclick = () => { filtroPainel = b.dataset.filtro; desenharPainel(); });
+  document.querySelectorAll('[data-abrir]').forEach(tr => tr.onclick = () => { location.hash = '#chamado-tecnico?id=' + encodeURIComponent(tr.dataset.abrir); });
+  $('#btn-sair').onclick = () => { sessionStorage.removeItem('lic360:tecnico'); vistaPainel(); };
+  $('#btn-teste').onclick = criarChamadoTeste;
+}
+function indicador(valor, rotulo, classe) {
+  return '<div class="indicador ' + (classe || '') + '"><b>' + valor + '</b><span>' + rotulo + '</span></div>';
+}
+async function criarChamadoTeste() {
+  const chamado = novoChamado({
+    nome: 'Cliente de Teste', whatsapp: '21970542015', endereco: 'Rua de Teste, 100 - Centro', cidade: 'Rio de Janeiro / RJ',
+    tipo: 'presencial', equipamento: 'Notebook de teste', problema: 'Chamado de teste para conferir OS, SLA, mapa e PDF.',
+    urgencia: 'urgente', destino: { lat: -22.9068, lng: -43.1729, rotulo: 'Centro, Rio de Janeiro' }
+  });
+  chamado.osNumero = proximoOS();
+  upsertChamado(chamado);
+  await publicarEstado(chamado);
+  toast('Chamado de teste criado: ' + chamado.codigo);
+  location.hash = '#chamado-tecnico?id=' + encodeURIComponent(chamado.id);
+}
+
+let detalheAtual = null;
+async function vistaChamadoTecnico(params) {
+  marcarMenu('painel');
+  if (!tecnicoLiberado()) { location.hash = '#painel'; return; }
+  assinarCaixaEntrada();
+  const id = params.get('id');
+  const chamado = lerChamados().find(c => c.id === id);
+  if (!chamado) {
+    appEl().innerHTML = '<div class="wrap"><div class="vazio"><div class="icone">🔎</div><p>Chamado não encontrado neste aparelho.</p><a class="btn btn-primario" href="#painel">Voltar ao painel</a></div></div>';
+    return;
+  }
+  detalheAtual = chamado;
+  // avaliação do cliente chega pelo mesmo canal
+  const topico = await topicoChamado(chamado.codigo, chamado.token);
+  mqtt.assinar(topico, async payload => {
+    try {
+      const msg = await decifrar(payload, chamado.token);
+      if (msg.tipo === 'avaliacao' && detalheAtual && detalheAtual.id === chamado.id) {
+        detalheAtual.avaliacao = msg.nota;
+        registrar(detalheAtual, 'Cliente avaliou o atendimento com ' + msg.nota + ' de 5.');
+        upsertChamado(detalheAtual);
+        toast('⭐ Cliente avaliou: ' + msg.nota + ' de 5');
+      }
+    } catch {}
+  });
+  desenharDetalhe();
+  aCada(30000, () => { if (location.hash.startsWith('#chamado-tecnico')) desenharDetalhe(true); });
+}
+function botoesAcao(c) {
+  const b = [];
+  if (c.status === 'novo') b.push('<button class="btn btn-primario btn-grande" data-acao="aceitar">✅ Aceitar chamado</button>');
+  if (['novo', 'aceito'].includes(c.status) && c.tipo !== 'remoto')
+    b.push('<button class="btn btn-primario btn-grande" data-acao="deslocar">🚗 Iniciar deslocamento</button>');
+  if (c.status === 'deslocamento') {
+    b.push('<button class="btn btn-primario btn-grande" data-acao="cheguei">📍 Cheguei ao local</button>');
+    b.push('<button class="btn btn-linha" data-acao="reenviar-link">🔗 Reenviar link do mapa</button>');
+  }
+  if (['chegou', 'aceito'].includes(c.status))
+    b.push('<button class="btn btn-primario btn-grande" data-acao="servico">🛠️ Iniciar serviço</button>');
+  if (['chegou', 'servico', 'aceito'].includes(c.status))
+    b.push('<button class="btn btn-escuro btn-grande" data-acao="finalizar">✅ Finalizar e gerar PDF</button>');
+  if (!['finalizado', 'cancelado'].includes(c.status)) {
+    b.push(c.pausaInicio
+      ? '<button class="btn btn-alerta" data-acao="retomar">▶️ Retomar SLA</button>'
+      : '<button class="btn btn-linha" data-acao="pausar">⏸️ Pausar SLA</button>');
+    b.push('<button class="btn btn-linha" data-acao="cancelar">Cancelar chamado</button>');
+  }
+  if (c.status === 'finalizado') {
+    b.push('<button class="btn btn-primario btn-grande" data-acao="pdf">📄 Baixar PDF da OS</button>');
+    b.push('<button class="btn btn-zap" data-acao="pdf-zap">💬 Avisar cliente no WhatsApp</button>');
+  }
+  b.push('<a class="btn btn-linha" href="#os?id=' + encodeURIComponent(c.id) + '">🧾 Ver OS</a>');
+  b.push('<a class="btn btn-linha" href="#painel">← Painel</a>');
+  return b.join('');
+}
+function desenharDetalhe(manter) {
+  const c = detalheAtual;
+  if (!c) return;
+  const link = linkCliente(c);
+  appEl().innerHTML =
+  '<div class="wrap" style="padding-top:26px">' +
+  '<div class="painel-topo"><div><h2>OS ' + esc(c.osNumero || '—') + ' · Chamado ' + esc(c.codigo) + '</h2>' +
+  '<small style="color:var(--mut)">' + esc(c.nome) + ' · ' + esc(fmtFone(c.whatsapp)) + ' · aberto em ' + fmtDataHora(c.abertura) + '</small></div>' +
+  '<span class="status st-' + c.status + '" style="margin-left:auto;font-size:14px;padding:8px 14px">' + esc(STATUS[c.status] || c.status) + '</span></div>' +
+  '<div class="acoes">' + botoesAcao(c) + '</div>' +
+  '<div id="gps-info"></div>' +
+  (c.status === 'deslocamento' ? htmlMapa('mapa-tecnico') + '<div class="chegada" id="chegada-tecnico"></div>' : '') +
+  '<div class="detalhe"><div>' +
+    '<div class="cartao"><h3>Dados do atendimento</h3><p>' +
+    '<strong>Cliente:</strong> ' + esc(c.nome) + '<br><strong>WhatsApp:</strong> ' + esc(fmtFone(c.whatsapp)) +
+    (c.email ? '<br><strong>E-mail:</strong> ' + esc(c.email) : '') +
+    '<br><strong>Endereço:</strong> ' + esc(c.endereco) + (c.cidade ? ' - ' + esc(c.cidade) : '') +
+    '<br><strong>Tipo:</strong> ' + esc(c.tipo) + ' · <strong>Urgência:</strong> <span class="urgencia urg-' + c.urgencia + '">' + esc(URGENCIAS[c.urgencia]) + '</span>' +
+    (c.equipamento ? '<br><strong>Equipamento:</strong> ' + esc(c.equipamento) : '') +
+    '<br><strong>Problema:</strong> ' + esc(c.problema) +
+    (c.observacoes ? '<br><strong>Observações:</strong> ' + esc(c.observacoes) : '') +
+    (c.avaliacao ? '<br><strong>Avaliação do cliente:</strong> ' + '★'.repeat(c.avaliacao) + ' (' + c.avaliacao + '/5)' : '') +
+    '</p><div class="acoes">' +
+    '<a class="btn btn-zap" target="_blank" rel="noopener" href="' + linkWhatsCliente(c, 'Olá, ' + c.nome + '! Aqui é o Leandro, da Leandro Informática & Consultoria, sobre o chamado ' + c.codigo + ' (OS ' + (c.osNumero || '') + ').') + '">💬 WhatsApp do cliente</a>' +
+    '<button class="btn btn-linha" id="btn-copiar-acomp">🔗 Copiar link de acompanhamento</button>' +
+    (c.destino ? '' : '<button class="btn btn-linha" id="btn-geocodificar">📍 Localizar endereço no mapa</button>') +
+    '</div><div class="link-copiar"><input readonly value="' + esc(link) + '"></div></div>' +
+    '<div class="cartao" style="margin-top:16px"><h3>Etapas</h3>' + htmlLinhaTempo(c) + '</div>' +
+    htmlSLA(c) +
+  '</div><div>' +
+    '<div class="formulario"><h3 style="margin-top:0;color:var(--navy)">Fechamento da OS</h3><div class="campos">' +
+      '<div class="campo largo"><label for="servico-feito">Serviço executado</label><textarea id="servico-feito" placeholder="Ex.: Troca do SSD, instalação do Windows e backup dos arquivos.">' + esc(c.servicoFeito || '') + '</textarea></div>' +
+      '<div class="campo"><label for="valor">Valor (R$)</label><input id="valor" inputmode="decimal" value="' + esc(c.valor || '') + '" placeholder="Ex.: 250,00"></div>' +
+      '<div class="campo"><label for="garantia">Garantia</label><input id="garantia" value="' + esc(c.garantia || '') + '" placeholder="Ex.: 90 dias"></div>' +
+    '</div><div class="acoes"><button class="btn btn-linha" id="btn-salvar-fechamento">Salvar dados da OS</button></div></div>' +
+    '<div class="cartao" style="margin-top:16px"><h3>📸 Foto de cada etapa</h3><p style="margin-bottom:12px">As fotos entram no PDF final. Etapa sem foto entra com registro automático de data e hora.</p>' +
+    '<div class="fotos">' + ETAPAS.map(etapa =>
+      '<div class="foto-etapa">' +
+      (c.fotos && c.fotos[etapa.id] ? '<img src="' + c.fotos[etapa.id] + '" alt="Foto da etapa ' + esc(etapa.nome) + '">' : '<div style="height:150px;display:flex;align-items:center;justify-content:center;font-size:52px;background:#e8efec;border-radius:12px">' + etapa.icone + '</div>') +
+      '<b>' + etapa.nome + '</b><small>' + (c.etapas && c.etapas[etapa.id] ? fmtDataHora(c.etapas[etapa.id]) : 'ainda não registrada') + '</small>' +
+      '<label class="btn btn-linha btn-pequeno">📷 ' + (c.fotos && c.fotos[etapa.id] ? 'Trocar foto' : 'Adicionar foto') +
+      '<input type="file" accept="image/*" capture="environment" data-foto-etapa="' + etapa.id + '" hidden></label></div>').join('') +
+    '</div></div>' +
+    '<div class="cartao" style="margin-top:16px"><h3>Histórico</h3><ul class="linha-tempo">' +
+      (c.historico || []).slice().reverse().map(h => '<li><span class="ponto">•</span><div>' + esc(h.texto) + '<small>' + fmtDataHora(h.em) + '</small></div></li>').join('') +
+    '</ul></div>' +
+  '</div></div></div>';
+  document.querySelectorAll('[data-acao]').forEach(b => b.onclick = () => acaoTecnico(b.dataset.acao));
+  $('#btn-copiar-acomp').onclick = () => copiar(link);
+  const btnGeo = $('#btn-geocodificar');
+  if (btnGeo) btnGeo.onclick = async () => {
+    btnGeo.disabled = true; btnGeo.textContent = 'Localizando…';
+    try {
+      c.destino = await geocodificar(c.endereco + ', ' + c.cidade);
+      if (c.destino) { upsertChamado(c); await publicarEstado(c); toast('Endereço localizado no mapa.'); desenharDetalhe(); }
+      else { toast('Não achei esse endereço. Confira rua, número e bairro.'); btnGeo.disabled = false; btnGeo.textContent = '📍 Localizar endereço no mapa'; }
+    } catch { toast('Falha ao localizar. Confira a internet.'); btnGeo.disabled = false; }
+  };
+  $('#btn-salvar-fechamento').onclick = async () => {
+    salvarFechamento(c);
+    upsertChamado(c); await publicarEstado(c);
+    toast('Dados da OS salvos.');
+  };
+  document.querySelectorAll('[data-foto-etapa]').forEach(input => input.onchange = async () => {
+    const foto = await lerFotoArquivo(input);
+    if (!foto) return;
+    c.fotos = c.fotos || {};
+    c.fotos[input.dataset.fotoEtapa] = foto;
+    upsertChamado(c);
+    toast('Foto da etapa salva. Ela entra no PDF final.');
+    desenharDetalhe();
+  });
+  if (c.status === 'deslocamento') {
+    detalheAtual.mapa = new Mapa($('#mapa-tecnico'), { centro: c.localizacao || c.destino || undefined });
+    ligarMapa(detalheAtual.mapa);
+    atualizarMapaTecnico();
+    iniciarGPS(c);
+  }
+}
+function salvarFechamento(c) {
+  const servico = $('#servico-feito'), valor = $('#valor'), garantia = $('#garantia');
+  if (servico) c.servicoFeito = servico.value.trim();
+  if (valor) c.valor = valor.value.trim().replace(/\./g, '').replace(',', '.');
+  if (garantia) c.garantia = garantia.value.trim();
+}
+function atualizarMapaTecnico() {
+  const c = detalheAtual;
+  if (!c || c.status !== 'deslocamento') return;
+  if (c.mapa) c.mapa.definir(c.localizacao, c.destino);
+  const info = $('#chegada-tecnico');
+  if (info) {
+    const km = haversineKm(c.localizacao, c.destino);
+    const eta = etaMinutos(km, c.localizacao && c.localizacao.velocidadeKmh);
+    info.innerHTML =
+      '<div class="indicador"><b>' + (km == null ? '—' : km < 1 ? Math.round(km * 1000) + ' m' : km.toFixed(1).replace('.', ',') + ' km') + '</b><span>distância até o cliente</span></div>' +
+      '<div class="indicador"><b>' + (eta == null ? '—' : eta + ' min') + '</b><span>tempo estimado</span></div>' +
+      '<div class="indicador"><b>' + (c.localizacao ? fmtHora(c.localizacao.em) : '—') + '</b><span>última posição enviada</span></div>';
+  }
+  const gps = $('#gps-info');
+  if (gps) gps.innerHTML = '<div class="aviso aviso-alerta">🚗 <strong>Deslocamento ativo:</strong> sua localização está sendo enviada para o cliente acompanhar no mapa. Mantenha esta tela aberta e a localização do celular ligada. Ao tocar em “Cheguei” ou finalizar, o envio para.</div>';
+}
+function iniciarGPS(c) {
+  if (gpsWatch != null && gpsChamadoId === c.id) return;
+  pararGPS();
+  if (!navigator.geolocation) { toast('Este aparelho não tem localização.'); return; }
+  gpsChamadoId = c.id;
+  gpsWatch = navigator.geolocation.watchPosition(async pos => {
+    if (!detalheAtual || detalheAtual.id !== c.id || detalheAtual.status !== 'deslocamento') return;
+    detalheAtual.localizacao = {
+      lat: pos.coords.latitude, lng: pos.coords.longitude,
+      precisao: Math.round(pos.coords.accuracy || 0),
+      velocidadeKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : null,
+      em: agora()
+    };
+    atualizarMapaTecnico();
+    if (agora() - ultimoEnvioGPS > 5000) {
+      ultimoEnvioGPS = agora();
+      upsertChamado(detalheAtual);
+      await publicarLocalizacao(detalheAtual);
+    }
+  }, erro => {
+    toast('Não consegui pegar sua localização. Permita o acesso à localização para o cliente acompanhar no mapa.');
+    const gps = $('#gps-info');
+    if (gps) gps.innerHTML = '<div class="aviso aviso-erro">📍 <strong>Localização bloqueada.</strong> Permita a localização deste site no navegador/celular e toque em “Iniciar deslocamento” de novo. Sem isso, o cliente não vê você no mapa.</div>';
+  }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 });
+}
+function pararGPS() {
+  if (gpsWatch != null && navigator.geolocation) navigator.geolocation.clearWatch(gpsWatch);
+  gpsWatch = null; gpsChamadoId = null;
+}
+async function acaoTecnico(acao) {
+  const c = detalheAtual;
+  if (!c) return;
+  salvarFechamento(c);
+  if (acao === 'aceitar') {
+    c.status = 'aceito'; marcarEtapa(c, 'resposta');
+    registrar(c, 'Chamado aceito pelo técnico.');
+    upsertChamado(c); await publicarEstado(c);
+    toast('Chamado aceito. SLA de resposta cumprido.');
+  } else if (acao === 'deslocar') {
+    if (!c.destino) {
+      try { c.destino = await geocodificar(c.endereco + ', ' + c.cidade); } catch {}
+    }
+    c.status = 'deslocamento';
+    marcarEtapa(c, 'resposta'); marcarEtapa(c, 'deslocamento');
+    registrar(c, 'Técnico iniciou o deslocamento. Link do mapa liberado para o cliente.');
+    upsertChamado(c); await publicarEstado(c);
+    desenharDetalhe();
+    const texto = 'Olá, ' + c.nome + '! Aqui é o Leandro, da Leandro Informática & Consultoria. 🚗 Estou em deslocamento para o seu atendimento (chamado ' + c.codigo + ', OS ' + (c.osNumero || '') + '). Acompanhe minha chegada no mapa: ' + linkCliente(c) + ' — a localização some assim que eu finalizar o chamado.';
+    window.open(linkWhatsCliente(c, texto), '_blank');
+    toast('Deslocamento iniciado. Enviei o link do mapa para o cliente no WhatsApp.');
+    return;
+  } else if (acao === 'reenviar-link') {
+    const texto = 'Olá, ' + c.nome + '! Segue o link para acompanhar minha chegada no mapa (chamado ' + c.codigo + '): ' + linkCliente(c);
+    window.open(linkWhatsCliente(c, texto), '_blank');
+    return;
+  } else if (acao === 'cheguei') {
+    pararGPS();
+    c.status = 'chegou'; c.localizacao = null;
+    marcarEtapa(c, 'chegada');
+    registrar(c, 'Técnico chegou ao local. Mapa de deslocamento encerrado.');
+    upsertChamado(c); await publicarEstado(c);
+    toast('Chegada registrada. O cliente não vê mais sua localização.');
+  } else if (acao === 'servico') {
+    c.status = 'servico';
+    registrar(c, 'Serviço iniciado.');
+    upsertChamado(c); await publicarEstado(c);
+  } else if (acao === 'pausar') {
+    const motivo = prompt('Motivo da pausa do SLA (ex.: aguardando cliente, aguardando peça):', 'aguardando cliente');
+    if (motivo == null) return;
+    c.pausaInicio = agora(); c.pausaMotivo = motivo;
+    registrar(c, 'SLA pausado: ' + motivo + '.');
+    upsertChamado(c); await publicarEstado(c);
+    toast('SLA pausado. Os prazos serão ajustados automaticamente.');
+  } else if (acao === 'retomar') {
+    if (c.pausaInicio) c.pausadoTotalMs = (c.pausadoTotalMs || 0) + (agora() - c.pausaInicio);
+    registrar(c, 'SLA retomado após pausa de ' + fmtDuracao((agora() - c.pausaInicio) / 60000) + '.');
+    c.pausaInicio = null; c.pausaMotivo = '';
+    upsertChamado(c); await publicarEstado(c);
+  } else if (acao === 'cancelar') {
+    if (!confirm('Cancelar este chamado? O cliente verá o cancelamento e a localização sai do ar.')) return;
+    pararGPS();
+    c.status = 'cancelado'; c.localizacao = null;
+    registrar(c, 'Chamado cancelado pelo técnico.');
+    upsertChamado(c); await publicarEstado(c);
+  } else if (acao === 'finalizar') {
+    if (!c.servicoFeito && !confirm('Você ainda não escreveu o serviço executado. Finalizar mesmo assim e gerar o PDF?')) return;
+    pararGPS();
+    if (c.mapa) { const snap = c.mapa.snapshot(); if (snap && !(c.fotos && c.fotos.deslocamento)) { c.fotos = c.fotos || {}; c.fotos.deslocamento = snap; } }
+    c.status = 'finalizado'; c.localizacao = null;
+    marcarEtapa(c, 'resposta'); marcarEtapa(c, 'chegada'); marcarEtapa(c, 'servico'); marcarEtapa(c, 'conclusao');
+    registrar(c, 'Chamado finalizado. Localização encerrada e PDF da OS gerado.');
+    upsertChamado(c); await publicarEstado(c);
+    desenharDetalhe();
+    await baixarPDFOS(c);
+    marcarEtapa(c, 'pdf');
+    upsertChamado(c); await publicarEstado(c);
+    const texto = 'Olá, ' + c.nome + '! Atendimento finalizado ✅ Chamado ' + c.codigo + ' (OS ' + (c.osNumero || '') + '). Baixe o PDF completo do atendimento, com a OS e as imagens de cada etapa, neste link: ' + linkCliente(c) + ' — a localização já foi encerrada. Obrigado pela confiança! Leandro Informática & Consultoria';
+    window.open(linkWhatsCliente(c, texto), '_blank');
+    toast('Chamado finalizado, PDF gerado e cliente avisado no WhatsApp.');
+    desenharDetalhe();
+    return;
+  } else if (acao === 'pdf') {
+    await baixarPDFOS(c);
+    if (!(c.etapas && c.etapas.pdf)) { marcarEtapa(c, 'pdf'); upsertChamado(c); await publicarEstado(c); }
+    return;
+  } else if (acao === 'pdf-zap') {
+    const texto = 'Olá, ' + c.nome + '! Segue o link do atendimento finalizado (chamado ' + c.codigo + ', OS ' + (c.osNumero || '') + '), com o PDF completo da OS: ' + linkCliente(c);
+    window.open(linkWhatsCliente(c, texto), '_blank');
+    return;
+  }
+  desenharDetalhe();
+}
+
+function vistaOS(params) {
+  marcarMenu('painel');
+  const c = lerChamados().find(x => x.id === params.get('id'));
+  if (!c) { appEl().innerHTML = '<div class="wrap"><div class="vazio"><p>OS não encontrada neste aparelho.</p><a class="btn btn-primario" href="#painel">Painel</a></div></div>'; return; }
+  appEl().innerHTML =
+  '<div class="wrap"><div class="acoes nao-imprimir"><a class="btn btn-linha" href="#chamado-tecnico?id=' + encodeURIComponent(c.id) + '">← Voltar ao chamado</a>' +
+  '<button class="btn btn-primario" id="btn-pdf-os">📄 Baixar PDF da OS</button>' +
+  '<button class="btn btn-linha" onclick="window.print()">🖨️ Imprimir</button></div>' +
+  '<article class="os-doc"><div class="os-cab"><img src="logo.png" alt="Leandro Informática e Consultoria">' +
+  '<div class="os-num"><span>ORDEM DE SERVIÇO</span><b>OS ' + esc(c.osNumero || '—') + '</b><span>Chamado ' + esc(c.codigo) + '</span></div></div>' +
+  '<div class="os-grade">' +
+    osItem('Status', STATUS[c.status] || c.status) + osItem('Abertura', fmtDataHora(c.abertura)) +
+    osItem('Cliente', c.nome) + osItem('WhatsApp', fmtFone(c.whatsapp)) +
+    osItem('Endereço', c.endereco + (c.cidade ? ' - ' + c.cidade : '')) + osItem('Tipo / Urgência', c.tipo + ' · ' + (URGENCIAS[c.urgencia] || c.urgencia)) +
+    osItem('Equipamento', c.equipamento || '—') + osItem('Valor', fmtMoeda(c.valor)) +
+  '</div>' +
+  '<h3>Problema relatado</h3><p>' + esc(c.problema) + '</p>' +
+  (c.observacoes ? '<p><strong>Observações:</strong> ' + esc(c.observacoes) + '</p>' : '') +
+  '<h3>Serviço executado</h3><p>' + esc(c.servicoFeito || 'A registrar no fechamento do atendimento.') + '</p>' +
+  (c.garantia ? '<p><strong>Garantia:</strong> ' + esc(c.garantia) + '</p>' : '') +
+  '<h3>Etapas e SLA automático</h3>' + htmlLinhaTempo(c) + htmlSLA(c) +
+  '<div class="assinaturas"><div class="assinatura">Assinatura do cliente</div><div class="assinatura">Assinatura do técnico — Leandro</div></div>' +
+  '<p style="color:var(--mut);margin-top:26px">A localização do técnico é exibida somente durante o deslocamento deste chamado e encerrada na finalização. ' + APP.marca + ' · Suporte ' + APP.whatsappTexto + '.</p>' +
+  '</article></div>';
+  $('#btn-pdf-os').onclick = () => baixarPDFOS(c);
+}
+function osItem(rotulo, valor) {
+  return '<div><span>' + esc(rotulo) + '</span><strong>' + esc(valor) + '</strong></div>';
+}
+
+/* ---- rotas ---- */
+function rotear() {
+  limparTemporizadores();
+  if (!location.hash.startsWith('#chamado-tecnico')) { /* GPS continua só no detalhe em deslocamento */ }
+  const hash = location.hash.replace(/^#/, '') || 'inicio';
+  const [rota, query] = hash.split('?');
+  const params = new URLSearchParams(query || '');
+  window.scrollTo(0, 0);
+  if (rota === 'inicio' || rota === 'servicos') { vistaInicio(); if (rota === 'servicos') setTimeout(() => { const el = $('#servicos'); if (el) el.scrollIntoView(); }, 50); }
+  else if (rota === 'chamado') vistaChamado();
+  else if (rota === 'consultar') vistaConsultar();
+  else if (rota === 'acompanhar') vistaAcompanhar(params);
+  else if (rota === 'painel') vistaPainel();
+  else if (rota === 'chamado-tecnico') vistaChamadoTecnico(params);
+  else if (rota === 'os') vistaOS(params);
+  else vistaInicio();
+}
+window.addEventListener('hashchange', rotear);
+document.addEventListener('DOMContentLoaded', rotear);
+if (document.readyState !== 'loading') rotear();
+window.LIC360 = { gerarPDFOS, novoChamado, estadoSLA };
+}
