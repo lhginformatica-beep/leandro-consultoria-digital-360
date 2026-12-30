@@ -1080,7 +1080,7 @@ function desenharPainel(manterFiltro) {
   });
   appEl().innerHTML =
   '<div class="wrap" style="padding-top:26px">' +
-  '<div class="painel-topo"><img src="simbolo.png" alt="" style="width:92px;height:52px;object-fit:contain">' +
+  '<div class="painel-topo"><img src="simbolo.png" onerror="this.onerror=null;this.src=\'logo.png\'" alt="" style="width:92px;height:52px;object-fit:contain">' +
   '<div><h2>Painel do técnico — ' + APP.nomeSistema + '</h2><small style="color:var(--mut)">Chamados ordenados por risco de SLA · atualização automática · v' + APP.versao + '</small></div>' +
   '<span style="margin-left:auto" class="acoes">' +
   '<button class="btn btn-linha" id="btn-teste">🧪 Chamado de teste</button>' +
