@@ -23,10 +23,18 @@ const JANELA_MS = 10 * 60 * 1000;
 const MAX_TENTATIVAS_JANELA = 8;
 const DUPLICADO_MS = 60 * 60 * 1000;
 
+/* O APK da Lia chama esta função de dentro do aplicativo (origem "null" do
+   WebView). A validação do payload, o limite por IP e o dedupe por código
+   continuam valendo; nenhum segredo vai na resposta. */
+const CABECALHOS_CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type'
+};
 function resposta(statusCode, objeto) {
   return {
     statusCode,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...CABECALHOS_CORS },
     body: JSON.stringify(objeto)
   };
 }
@@ -204,11 +212,12 @@ async function enviarWhatsAppPingwa(dados, chave) {
 }
 
 async function handler(event) {
+  if (event && event.httpMethod === 'OPTIONS') return resposta(204, {});
   if (!event || event.httpMethod !== 'POST') return resposta(405, { ok: false, erro: 'metodo_nao_permitido' });
 
   const headers = event.headers || {};
   const origem = headers.origin || headers.Origin || '';
-  if (origem && origem !== ORIGEM_PERMITIDA) return resposta(403, { ok: false, erro: 'origem_nao_permitida' });
+  if (origem && origem !== ORIGEM_PERMITIDA && origem !== 'null') return resposta(403, { ok: false, erro: 'origem_nao_permitida' });
 
   const tipoConteudo = String(headers['content-type'] || headers['Content-Type'] || '').toLowerCase();
   if (!tipoConteudo.includes('application/json')) return resposta(415, { ok: false, erro: 'conteudo_nao_suportado' });
