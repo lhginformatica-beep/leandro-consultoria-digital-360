@@ -1,6 +1,6 @@
 LEANDRO CONSULTORIA DIGITAL 360 — Leandro Informática & Consultoria
 Página profissional + chamado + OS + SLA automático + mapa de deslocamento + PDF
-Versão 1.6 · sem custo
+Versão 1.7 · sem custo
 Endereço oficial curto: https://leandroinfo.netlify.app/
 Painel do técnico: https://leandroinfo.netlify.app/#painel
 
@@ -70,7 +70,7 @@ O QUE TEM
   respostas rápidas continuam valendo. Se o navegador não tiver voz ou
   reconhecimento, a conversa escrita continua sem travar. É a mesma triagem,
   direcionamento, chamado, OS, SLA, avisos e link de acompanhamento do APK.
-- Robô de atendimento Lia (APK Android v1.1, painel v1.6): o cliente conversa
+- Robô de atendimento Lia (APK Android v1.2, painel v1.7): o cliente conversa
   com a Lia no aplicativo, ela faz a triagem uma pergunta por vez, abre o
   chamado no mesmo canal do site (painel, OS, SLA e avisos e-mail/Telegram/
   WhatsApp) e direciona para o técnico online/livre há mais tempo; empate
@@ -211,7 +211,10 @@ LIMITES HONESTOS DO CAMINHO GRATUITO
 ARQUIVOS
 - index.html / style.css / app.js — o site completo (index.html traz o
   formulário oculto "aviso-chamado" para o Netlify Forms detectar)
-- logo.png / simbolo.png / icon.png — logo escolhida (opção 4)
+- logo.png (fundo claro, documentos/PDF) / logo-escura.png (fundo escuro,
+  opção 3 escolhida: Consultoria Digital 360) / simbolo.png (transparente)
+  / icon.png — nova logo aplicada em cabeçalho, tela inicial, Lia, painel,
+  rodapé e OS/PDF (v1.7)
 - netlify.toml — publicação na raiz + pasta de funções, sem segredo
 - netlify/functions/aviso-chamado.js — avisos automáticos no Telegram e no
   WhatsApp via pingwa (segredos só nas variáveis de ambiente

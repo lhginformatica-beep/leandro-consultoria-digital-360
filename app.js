@@ -11,7 +11,7 @@ const APP = {
   siteCanonico: 'https://leandroinfo.netlify.app/',
   linkPainel: 'https://leandroinfo.netlify.app/#painel',
   formAvisoEmail: 'aviso-chamado',
-  versao: '1.6'
+  versao: '1.7'
 };
 const SLA_TABELA = {
   normal:  { resposta: 120, deslocamento: 240, chegada: 480, conclusao: 1440, pdf: 60 },
@@ -904,8 +904,9 @@ async function gerarPDFOS(chamado) {
   const espaco = h => { y -= h || 10; if (y < 60) novaPagina(); };
   const regua = () => { if (y < 60) novaPagina(); pagina.itens.push({ tipo: 'regua', y }); y -= 14; };
 
-  linha('LEANDRO INFORMATICA & CONSULTORIA', 20, true, '0.02 0.16 0.20');
-  linha(APP.nomeSistema + '  ·  Suporte ' + APP.whatsappTexto, 11, false, '0.03 0.50 0.43');
+  linha('LEANDRO', 22, true, '0.02 0.16 0.20');
+  linha('Consultoria Digital 360', 15, true, '0.03 0.57 0.40');
+  linha('Informatica & Consultoria  ·  Suporte ' + APP.whatsappTexto, 11, false, '0.03 0.50 0.43');
   espaco(4); regua();
   linha('ORDEM DE SERVICO (OS) ' + (chamado.osNumero || '—') + '   ·   Chamado ' + chamado.codigo, 16, true);
   linha('Status: ' + (STATUS[chamado.status] || chamado.status) + '   ·   Abertura: ' + fmtDataHora(chamado.abertura) +
@@ -1047,7 +1048,7 @@ function vistaInicio() {
     '<div class="hero-acoes"><a class="btn btn-primario btn-grande" href="#lia">🎙️ Falar com a Lia</a>' +
     '<a class="btn btn-linha btn-grande" href="#chamado">📩 Abrir chamado agora</a>' +
     '<a class="btn btn-zap btn-grande" target="_blank" rel="noopener" href="https://wa.me/' + APP.whatsapp + '">💬 WhatsApp ' + APP.whatsappTexto + '</a></div>' +
-  '</div><div class="hero-logo"><img src="logo.png" alt="Leandro Informática e Consultoria">' +
+  '</div><div class="hero-logo"><img src="logo-escura.png" alt="Leandro Consultoria Digital 360 — Informática e Consultoria">' +
     '<p>Notebook e microcomputador · Windows e Linux · produtos e serviços</p></div></div></section>' +
   '<div class="wrap">' +
     '<div class="faixa">' +
@@ -1340,7 +1341,7 @@ function vistaLia() {
   '<div class="wrap"><div class="lia-shell">' +
     '<div class="lia-topo"><div class="lia-avatar" aria-hidden="true">💬</div><div>' +
       '<h2>Lia · Atendimento</h2><p>Leandro Consultoria Digital 360 · assistente virtual</p></div>' +
-      '<img src="logo.png" alt="Leandro Informática e Consultoria"></div>' +
+      '<img src="logo-escura.png" alt="Leandro Consultoria Digital 360 — Informática e Consultoria"></div>' +
     '<div class="lia-controles">' +
       '<button class="btn btn-primario btn-grande" id="btn-iniciar-lia-voz" type="button">▶️ Começar atendimento com voz</button>' +
       '<button class="btn btn-linha" id="btn-iniciar-lia-texto" type="button">Começar só por texto</button>' +
@@ -2088,7 +2089,7 @@ function desenharPainel(manterFiltro) {
   });
   appEl().innerHTML =
   '<div class="wrap" style="padding-top:26px">' +
-  '<div class="painel-topo"><img src="simbolo.png" onerror="this.onerror=null;this.src=\'logo.png\'" alt="" style="width:92px;height:52px;object-fit:contain">' +
+  '<div class="painel-topo"><img src="simbolo.png" onerror="this.onerror=null;this.src=\'logo.png\'" class="painel-logo" alt="Leandro Consultoria Digital 360">' +
   '<div><h2>Painel do técnico — ' + APP.nomeSistema + '</h2><small style="color:var(--mut)">Chamados ordenados por risco de SLA · atualização automática · v' + APP.versao + '</small></div>' +
   '<span style="margin-left:auto" class="acoes">' +
   '<button class="btn btn-linha" id="btn-teste">🧪 Chamado de teste</button>' +
@@ -2528,7 +2529,7 @@ function vistaOS(params) {
   '<div class="wrap"><div class="acoes nao-imprimir"><a class="btn btn-linha" href="#chamado-tecnico?id=' + encodeURIComponent(c.id) + '">← Voltar ao chamado</a>' +
   '<button class="btn btn-primario" id="btn-pdf-os">📄 Baixar PDF da OS</button>' +
   '<button class="btn btn-linha" onclick="window.print()">🖨️ Imprimir</button></div>' +
-  '<article class="os-doc"><div class="os-cab"><img src="logo.png" alt="Leandro Informática e Consultoria">' +
+  '<article class="os-doc"><div class="os-cab"><img src="logo.png" alt="Leandro Consultoria Digital 360 — Informática e Consultoria">' +
   '<div class="os-num"><span>ORDEM DE SERVIÇO</span><b>OS ' + esc(c.osNumero || '—') + '</b><span>Chamado ' + esc(c.codigo) + '</span></div></div>' +
   '<div class="os-grade">' +
     osItem('Status', STATUS[c.status] || c.status) + osItem('Abertura', fmtDataHora(c.abertura)) +
