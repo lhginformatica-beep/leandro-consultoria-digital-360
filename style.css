@@ -16,6 +16,8 @@ a{color:var(--teal)}img{max-width:100%}
 .btn-primario{background:linear-gradient(135deg,var(--teal),var(--green));color:#fff;box-shadow:0 8px 20px rgba(8,127,109,.32)}
 .btn-escuro{background:var(--navy);color:#fff}
 .btn-zap{background:#128c4a;color:#fff}
+.btn-aviso-whatsapp{width:100%;box-shadow:0 10px 24px rgba(18,140,74,.35)}
+.ajuda-aviso{color:var(--mut);margin:-6px 0 14px;line-height:1.5}
 .btn-perigo{background:var(--red);color:#fff}
 .btn-alerta{background:#fff4e5;color:var(--amber);border:1.5px solid #f3c98a}
 .btn-linha{background:var(--card);border:1.5px solid var(--line)}

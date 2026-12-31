@@ -1,0 +1,142 @@
+LEANDRO CONSULTORIA DIGITAL 360 — Leandro Informática & Consultoria
+Página profissional + chamado + OS + SLA automático + mapa de deslocamento + PDF
+Versão 1.2 · sem custo
+Endereço oficial curto: https://leandroinfo.netlify.app/
+Painel do técnico: https://leandroinfo.netlify.app/#painel
+
+O QUE TEM
+- Página inicial profissional com serviços, WhatsApp (21) 97054-2015 e logo escolhida.
+- Tema claro/escuro: o site entende o tema do aparelho do usuário e se adapta
+  sozinho (automático); o botão no topo troca entre Automático, Claro e Escuro
+  e a escolha fica salva naquele aparelho.
+- Abrir chamado: nome, WhatsApp, endereço, tipo, urgência, problema e foto opcional.
+  Ao enviar, a OS nasce junto, o SLA de cada atividade começa a contar sozinho e o
+  cliente recebe código + link de acompanhamento.
+- SLA automático por urgência (Normal / Urgente / Parou tudo):
+  1ª resposta 2h/30min/15min · iniciar deslocamento 4h/1h/30min ·
+  chegada 8h/2h/1h · conclusão 24h/8h/4h · envio do PDF 1h/30min/15min.
+  Barra de progresso, alerta aos 75%, estouro em vermelho, pausa aguardando
+  cliente/peça ajustando os prazos, painel ordenado por risco de SLA.
+- Painel do técnico com PIN criado no primeiro acesso, indicadores, filtros e
+  chamados novos chegando em tempo real (deixe o painel aberto no seu aparelho).
+- Avisos de abertura de chamado, sem custo:
+  * Botão verde bem visível na tela "chamado aberto" para o cliente avisar o
+    Leandro no WhatsApp (21) 97054-2015, com código/OS, cliente, urgência,
+    problema resumido e link do painel já escritos.
+  * E-mail automático via Netlify Forms (formulário "aviso-chamado"), com
+    código, OS, cliente, WhatsApp, endereço/cidade, tipo, urgência, problema,
+    data/hora, prazos de SLA, link do painel e link de acompanhamento.
+    Não vai foto nem senha no e-mail. Precisa ligar a notificação no Netlify
+    (passo a passo abaixo); sem isso, a submissão fica só na aba Forms.
+  * Telegram automático opcional via Netlify Function
+    (netlify/functions/aviso-chamado.js), com dados essenciais e link do
+    painel. Só funciona depois de cadastrar TELEGRAM_BOT_TOKEN e
+    TELEGRAM_CHAT_ID nas variáveis de ambiente do Netlify. Sem configurar,
+    ou se falhar, o chamado abre normalmente do mesmo jeito.
+- Deslocamento: ao tocar em "Iniciar deslocamento", o celular pede a localização,
+  abre o WhatsApp do cliente com o link do mapa e o cliente acompanha você em
+  mapa de ruas (OpenStreetMap), com distância, tempo estimado e chegada prevista.
+- Ao tocar em "Cheguei" ou finalizar, o envio de localização para e o cliente
+  deixa de ver o mapa.
+- Finalizar gera o PDF do atendimento: OS completa (número, dados, problema,
+  serviço, valor, garantia), etapas com horário, tabela de SLA prazo x realizado
+  e imagem de cada etapa (foto do atendimento ou registro automático).
+  O cliente também baixa o PDF pelo link de acompanhamento e pode avaliar.
+
+CONFIGURAR O AVISO POR E-MAIL (Netlify Forms, uma vez só)
+1. Publique esta versão no repositório lhginformatica-beep/leandro-consultoria-digital-360
+   e espere o Netlify terminar o deploy do site leandroinfo.
+2. No Netlify, abra o projeto leandroinfo -> Forms. Confira se o formulário
+   "aviso-chamado" foi detectado. Se não aparecer, veja em Project configuration
+   -> Forms se a detecção de formulários está ligada e faça um novo deploy.
+3. Ainda em Forms, abra "Submission notifications" -> Add notification ->
+   Email notification. Escolha o formulário "aviso-chamado" (ou todos os
+   formulários), coloque o e-mail lhginformatica@gmail.com e salve.
+4. Se o Netlify mandar um e-mail de confirmação para esse endereço, abra e
+   toque em Confirm. Sem confirmar, a notificação não começa.
+5. Teste abrindo um chamado pelo https://leandroinfo.netlify.app/ e confira
+   a caixa de entrada (e o spam) de lhginformatica@gmail.com. O assunto vem
+   como "Novo chamado CODIGO · Urgência · Cliente" e o corpo traz o link do
+   painel: https://leandroinfo.netlify.app/#painel
+Obs.: o aviso por e-mail só funciona no endereço do Netlify. No GitHub Pages
+ele não envia (não quebra o chamado; valem painel e botão de WhatsApp).
+
+CONFIGURAR O AVISO NO TELEGRAM (opcional, uma vez só)
+NUNCA mande o token do bot no chat, no GitHub ou em print. Ele vai direto nas
+variáveis de ambiente do Netlify.
+1. No Telegram, abra o @BotFather -> /newbot -> dê um nome (ex.: Leandro
+   Chamados) e um usuário terminando em bot (ex.: leandro_chamados_bot).
+   O BotFather devolve o token: copie e guarde só para colar no Netlify.
+2. Abra a conversa com o seu bot novo e toque em Start / envie uma mensagem
+   qualquer. Sem isso o bot não consegue te mandar aviso.
+3. Para descobrir seu chat ID: no navegador, abra
+   https://api.telegram.org/botSEU_TOKEN/getUpdates trocando SEU_TOKEN pelo
+   token, e procure "chat":{"id": NUMERO}. Esse número é o TELEGRAM_CHAT_ID.
+   Não compartilhe essa tela nem o endereço com o token.
+4. No Netlify, abra o projeto leandroinfo -> Project configuration ->
+   Environment variables -> Add a variable. Cadastre, para produção:
+   TELEGRAM_BOT_TOKEN = token do BotFather
+   TELEGRAM_CHAT_ID = número do passo 3
+   Se aparecer opção de marcar como segredo/secret, marque no token.
+5. Faça um novo deploy (Deploys -> Trigger deploy) para a função enxergar as
+   variáveis. Depois abra um chamado de teste e confira se chegou no Telegram.
+Obs.: sem essas variáveis, nada quebra: o chamado abre, o painel recebe, o
+e-mail e o botão de WhatsApp continuam funcionando.
+
+COMO TESTAR (2 aparelhos)
+1. Use o endereço oficial https://leandroinfo.netlify.app/ (Netlify ligado ao
+   repositório lhginformatica-beep/leandro-consultoria-digital-360; cada push
+   na main atualiza o site). O GitHub Pages continua como reserva, sem os
+   avisos automáticos de e-mail/Telegram.
+2. No seu celular, abra https://leandroinfo.netlify.app/#painel -> crie seu PIN
+   no primeiro acesso -> deixe o painel aberto.
+3. No outro aparelho (ou aba anônima), abra o site -> Abrir chamado -> preencha
+   com um endereço real -> enviar. Guarde o código e o link. Confira o botão
+   verde "Avisar o Leandro no WhatsApp", o e-mail e o Telegram (se configurado).
+4. No painel, o chamado aparece sozinho. Abra, toque em Aceitar e depois em
+   "Iniciar deslocamento": permita a localização e envie o link no WhatsApp.
+5. No aparelho do cliente, abra o link: o mapa mostra você se deslocando, com
+   distância e tempo. Ande um pouco e confira o marcador mexendo.
+6. No painel, toque em "Cheguei ao local", depois "Iniciar serviço", escreva o
+   serviço/valor, adicione fotos das etapas e toque em "Finalizar e gerar PDF".
+7. Confira: o PDF baixa, o cliente recebe o aviso no WhatsApp, a tela dele mostra
+   "Localização encerrada" sem mapa, com botão para baixar o PDF e avaliar.
+
+LIMITES HONESTOS DO CAMINHO GRATUITO
+- O número da OS é gerado quando o painel do técnico recebe o chamado. Por
+  isso, o aviso imediato (e-mail/WhatsApp/Telegram) pode trazer "OS: A
+  confirmar no painel"; o código do chamado já vai certo e é ele que liga
+  tudo. Com o painel aberto, a OS aparece no painel e no acompanhamento.
+- As submissões do aviso por e-mail ficam guardadas na aba Forms do Netlify
+  (dados do chamado, sem foto e sem senha). Apague submissões antigas de vez
+  em quando se quiser guardar menos dados.
+- A função do Telegram é um endereço público do site: ela valida os dados,
+  limita tamanho e repetições e só manda para o chat configurado, mas um
+  abuso insistente pode gerar aviso falso. Se acontecer, troque o token no
+  BotFather (/revoke) e atualize a variável no Netlify.
+- Sem servidor próprio: o tempo real usa brokers MQTT públicos gratuitos
+  (EMQX/HiveMQ/Mosquitto). Se eles caírem ou mudarem as regras, chamado novo e
+  mapa ao vivo param até voltarem; o painel e os dados já recebidos continuam.
+- Os chamados do painel ficam guardados no aparelho do técnico (navegador).
+  Use sempre o mesmo celular/computador e não limpe os dados do site.
+  Para produção séria, o próximo passo é servidor próprio com login e backup.
+- O canal é cifrado, mas a chave da caixa de entrada vai dentro da página
+  pública: é proteção contra leitura casual, não é cofre. Não peça nem envie
+  senha de cliente pelo formulário.
+- O mapa usa OpenStreetMap gratuito e o endereço é localizado pelo Nominatim;
+  endereço muito incompleto pode não ser encontrado (o painel avisa).
+- A localização só é enviada com a tela do chamado aberta e a permissão ativa.
+  Fechar a página ou bloquear a tela pode pausar o envio.
+- Tempo de chegada é estimativa (distância x velocidade média), não rota oficial.
+- O PDF é gerado no próprio aparelho, sem custo e sem enviar dados para fora.
+
+ARQUIVOS
+- index.html / style.css / app.js — o site completo (index.html traz o
+  formulário oculto "aviso-chamado" para o Netlify Forms detectar)
+- logo.png / simbolo.png / icon.png — logo escolhida (opção 4)
+- netlify.toml — publicação na raiz + pasta de funções, sem segredo
+- netlify/functions/aviso-chamado.js — aviso no Telegram (segredos só nas
+  variáveis de ambiente TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID)
+- test/logic.test.js — testes da lógica e dos avisos
+- test/aviso-chamado.test.js — testes da função do Telegram com fetch simulado
+  Rodar: node test/logic.test.js && node test/aviso-chamado.test.js

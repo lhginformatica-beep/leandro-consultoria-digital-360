@@ -8,7 +8,10 @@ const APP = {
   marca: 'Leandro Informática & Consultoria',
   whatsapp: '5521970542015',
   whatsappTexto: '(21) 97054-2015',
-  versao: '1.1'
+  siteCanonico: 'https://leandroinfo.netlify.app/',
+  linkPainel: 'https://leandroinfo.netlify.app/#painel',
+  formAvisoEmail: 'aviso-chamado',
+  versao: '1.2'
 };
 const SLA_TABELA = {
   normal:  { resposta: 120, deslocamento: 240, chegada: 480, conclusao: 1440, pdf: 60 },
@@ -29,6 +32,7 @@ const STATUS = {
   chegou: 'Chegou ao local', servico: 'Em atendimento', finalizado: 'Finalizado', cancelado: 'Cancelado'
 };
 const URGENCIAS = { normal: 'Normal', urgente: 'Urgente', parou: 'Parou tudo' };
+const TIPOS_ATENDIMENTO = { presencial: 'Presencial', remoto: 'Remoto', empresa: 'Empresa' };
 /* Tema da tela: 'auto' segue o claro/escuro do aparelho; 'claro'/'escuro' é escolha manual salva. */
 const TEMAS = ['auto', 'claro', 'escuro'];
 function resolverTema(preferencia, sistemaEscuro) {
@@ -198,10 +202,126 @@ function visaoCliente(chamado) {
   return v;
 }
 
+/* ---------- avisos de abertura (e-mail, WhatsApp e Telegram) ---------- */
+function rotuloOS(chamado) {
+  return chamado && chamado.osNumero ? String(chamado.osNumero) : 'A confirmar no painel';
+}
+function resumirTexto(texto, max) {
+  const limpo = String(texto || '').replace(/\s+/g, ' ').trim();
+  const limite = max || 240;
+  return limpo.length > limite ? limpo.slice(0, limite - 1).trimEnd() + '…' : limpo;
+}
+function textoPrazoSLA(chamado, chave) {
+  const s = chamado && chamado.sla && chamado.sla[chave];
+  return s ? fmtDataHora(s.limite) + ' (prazo de ' + fmtDuracao(s.prazoMin) + ')' : '—';
+}
+function linkAcompanhamentoCanonico(chamado) {
+  return APP.siteCanonico + '#acompanhar?c=' + encodeURIComponent(chamado.codigo || '') +
+    '&k=' + encodeURIComponent(chamado.token || '');
+}
+/* Dados enviados ao Netlify Forms para gerar o e-mail ao Leandro.
+   Nunca inclui foto/base64, token solto ou senha; o token só vai dentro do
+   link de acompanhamento do cliente, que é o link que ele já recebe. */
+function dadosAvisoChamado(chamado, linkAcompanhamento) {
+  const urgencia = URGENCIAS[chamado.urgencia] || chamado.urgencia || 'Normal';
+  const tipo = TIPOS_ATENDIMENTO[chamado.tipo] || chamado.tipo || 'Presencial';
+  const abertura = fmtDataHora(chamado.abertura);
+  const linkClienteAviso = linkAcompanhamento || linkAcompanhamentoCanonico(chamado);
+  const mensagem = [
+    'Novo chamado aberto no site ' + APP.nomeSistema + '.',
+    '',
+    'Código: ' + chamado.codigo,
+    'OS: ' + rotuloOS(chamado),
+    'Cliente: ' + chamado.nome,
+    'WhatsApp do cliente: ' + fmtFone(chamado.whatsapp),
+    chamado.email ? 'E-mail do cliente: ' + chamado.email : null,
+    'Endereço: ' + chamado.endereco + (chamado.cidade ? ' - ' + chamado.cidade : ''),
+    'Tipo: ' + tipo + ' · Urgência: ' + urgencia,
+    chamado.equipamento ? 'Equipamento: ' + chamado.equipamento : null,
+    'Problema: ' + chamado.problema,
+    chamado.observacoes ? 'Observações: ' + chamado.observacoes : null,
+    'Abertura: ' + abertura,
+    '',
+    'SLA de primeira resposta: ' + textoPrazoSLA(chamado, 'resposta'),
+    'SLA de iniciar deslocamento: ' + textoPrazoSLA(chamado, 'deslocamento'),
+    'SLA de chegada: ' + textoPrazoSLA(chamado, 'chegada'),
+    'SLA de conclusão: ' + textoPrazoSLA(chamado, 'conclusao'),
+    'SLA de envio do PDF: ' + textoPrazoSLA(chamado, 'pdf'),
+    '',
+    'Painel do técnico: ' + APP.linkPainel,
+    'Acompanhamento do cliente: ' + linkClienteAviso
+  ].filter(Boolean).join('\n');
+  return {
+    'form-name': APP.formAvisoEmail,
+    subject: resumirTexto('Novo chamado ' + chamado.codigo + ' · ' + urgencia + ' · ' + chamado.nome, 140),
+    codigo: chamado.codigo || '',
+    os: rotuloOS(chamado),
+    cliente: chamado.nome || '',
+    whatsapp: fmtFone(chamado.whatsapp),
+    email: chamado.email || '',
+    endereco: chamado.endereco || '',
+    cidade: chamado.cidade || '',
+    tipo,
+    urgencia,
+    equipamento: chamado.equipamento || '',
+    problema: chamado.problema || '',
+    observacoes: chamado.observacoes || '',
+    abertura,
+    abertura_iso: chamado.abertura ? new Date(chamado.abertura).toISOString() : '',
+    sla_resposta: textoPrazoSLA(chamado, 'resposta'),
+    sla_deslocamento: textoPrazoSLA(chamado, 'deslocamento'),
+    sla_chegada: textoPrazoSLA(chamado, 'chegada'),
+    sla_conclusao: textoPrazoSLA(chamado, 'conclusao'),
+    sla_pdf: textoPrazoSLA(chamado, 'pdf'),
+    link_painel: APP.linkPainel,
+    link_acompanhamento: linkClienteAviso,
+    mensagem,
+    'bot-field': ''
+  };
+}
+function mensagemAvisoWhatsApp(chamado) {
+  return [
+    'Olá, Leandro! Acabei de abrir um chamado no site.',
+    '',
+    'Código: ' + chamado.codigo,
+    'OS: ' + rotuloOS(chamado),
+    'Cliente: ' + chamado.nome,
+    'Urgência: ' + (URGENCIAS[chamado.urgencia] || chamado.urgencia || 'Normal'),
+    'Problema: ' + resumirTexto(chamado.problema, 280),
+    '',
+    'Painel para acessar: ' + APP.linkPainel
+  ].join('\n');
+}
+function linkAvisoWhatsApp(chamado) {
+  return 'https://wa.me/' + APP.whatsapp + '?text=' + encodeURIComponent(mensagemAvisoWhatsApp(chamado));
+}
+/* Payload enxuto para a Netlify Function do Telegram: sem foto, sem senha e
+   sem o link/token de acompanhamento do cliente. */
+function payloadAvisoTelegram(chamado) {
+  return {
+    codigo: chamado.codigo || '',
+    os: rotuloOS(chamado),
+    cliente: chamado.nome || '',
+    whatsapp: fmtFone(chamado.whatsapp),
+    endereco: chamado.endereco || '',
+    cidade: chamado.cidade || '',
+    tipo: TIPOS_ATENDIMENTO[chamado.tipo] || chamado.tipo || 'Presencial',
+    urgencia: URGENCIAS[chamado.urgencia] || chamado.urgencia || 'Normal',
+    equipamento: chamado.equipamento || '',
+    problema: resumirTexto(chamado.problema, 700),
+    abertura: fmtDataHora(chamado.abertura),
+    slaResposta: textoPrazoSLA(chamado, 'resposta'),
+    slaChegada: textoPrazoSLA(chamado, 'chegada'),
+    slaConclusao: textoPrazoSLA(chamado, 'conclusao'),
+    linkPainel: APP.linkPainel
+  };
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { APP, SLA_TABELA, ETAPAS, STATUS, criarSLA, estadoSLA, limiteSLA, riscoSLA,
     proximaEtapaSLA, marcarEtapa, novoChamado, visaoCliente, haversineKm, etaMinutos,
-    normalizarCodigo, codigoChamado, fmtDuracao, fmtRestante, TEMAS, resolverTema, proximaPreferenciaTema };
+    normalizarCodigo, codigoChamado, fmtDuracao, fmtRestante, TEMAS, resolverTema, proximaPreferenciaTema,
+    dadosAvisoChamado, mensagemAvisoWhatsApp, linkAvisoWhatsApp, payloadAvisoTelegram, resumirTexto };
 }
 
 /* ================= navegador ================= */
@@ -391,6 +511,48 @@ function linkWhatsCliente(chamado, texto) {
   const fone = soDigitos(chamado.whatsapp);
   const numero = fone.startsWith('55') ? fone : '55' + fone;
   return 'https://wa.me/' + numero + '?text=' + encodeURIComponent(texto);
+}
+/* Avisos externos são "melhor esforço": nunca travam nem desfazem a abertura
+   do chamado. No GitHub Pages (sem Netlify Forms/Functions) eles só falham em
+   silêncio no console; o painel e o botão de WhatsApp continuam valendo. */
+async function fetchComTimeout(url, opcoes, ms) {
+  const controlador = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controlador ? setTimeout(() => controlador.abort(), ms || 8000) : null;
+  try {
+    return await fetch(url, { ...opcoes, signal: controlador ? controlador.signal : undefined });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+async function avisarChamadoPorEmail(chamado, linkAcompanhamento) {
+  try {
+    const resposta = await fetchComTimeout('/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(dadosAvisoChamado(chamado, linkAcompanhamento)).toString(),
+      keepalive: true
+    }, 8000);
+    if (!resposta.ok) console.warn('Aviso por e-mail não confirmado pelo Netlify Forms:', resposta.status);
+    return resposta.ok;
+  } catch (e) {
+    console.warn('Aviso por e-mail indisponível neste endereço; chamado mantido no painel.');
+    return false;
+  }
+}
+async function avisarChamadoTelegram(chamado) {
+  try {
+    const resposta = await fetchComTimeout('/.netlify/functions/aviso-chamado', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payloadAvisoTelegram(chamado)),
+      keepalive: true
+    }, 8000);
+    if (!resposta.ok) console.warn('Aviso no Telegram não enviado (não configurado ou indisponível):', resposta.status);
+    return resposta.ok;
+  } catch (e) {
+    console.warn('Aviso no Telegram indisponível neste endereço; chamado mantido no painel.');
+    return false;
+  }
 }
 
 /* ---- mapa de ruas (OpenStreetMap, sem chave) ---- */
@@ -754,6 +916,7 @@ function passo(n, titulo, texto) {
 
 function vistaChamado() {
   marcarMenu('chamado');
+  aberturaChamadoConcluida = false;
   const salvo = LS.get('cliente', {});
   appEl().innerHTML =
   '<div class="pagina-titulo"><span class="selo" style="background:#e7f7ee;color:#14532d;border-color:#bfe6cf">📩 Novo atendimento</span>' +
@@ -805,11 +968,15 @@ async function lerFotoArquivo(input) {
   const img = await imagemParaJpeg(dataUrl, 1100);
   return img ? img.dataUrl : null;
 }
+let aberturaChamadoEmAndamento = false;
+let aberturaChamadoConcluida = false;
 async function enviarChamado(ev) {
   ev.preventDefault();
+  if (aberturaChamadoEmAndamento || aberturaChamadoConcluida) return;
   const form = ev.target, btn = $('#btn-enviar');
   const dados = Object.fromEntries(new FormData(form).entries());
   if (soDigitos(dados.whatsapp).length < 10) { toast('Confira o WhatsApp com DDD.'); return; }
+  aberturaChamadoEmAndamento = true;
   btn.disabled = true; btn.textContent = 'Gerando OS e enviando…';
   try {
     const chamado = novoChamado(dados);
@@ -827,10 +994,18 @@ async function enviarChamado(ev) {
     mqtt.publicar(topico, await cifrar({ tipo: 'novo-chamado', em: agora(), chamado }, SENHA_CANAL), { qos: 1, retain: false });
     await publicarEstado(chamado);
     const link = linkCliente(chamado);
+    aberturaChamadoConcluida = true;
+    // Avisos ao Leandro sem travar a tela do cliente: e-mail (Netlify Forms)
+    // e Telegram (Netlify Function, se configurada). Falha aqui não cancela
+    // nem duplica o chamado; o botão de WhatsApp abaixo é o reforço manual.
+    void avisarChamadoPorEmail(chamado, link);
+    void avisarChamadoTelegram(chamado);
     $('#resultado-chamado').innerHTML =
       '<div class="aviso aviso-ok"><strong>✅ Chamado aberto e OS gerada!</strong><br>' +
       'Guarde seu código de acompanhamento. Quando o técnico sair para o seu atendimento, você recebe o link do mapa neste WhatsApp e também pode abrir pelo código abaixo.</div>' +
       '<div class="codigo-grande">' + esc(chamado.codigo) + '</div>' +
+      '<div class="acoes"><a class="btn btn-zap btn-grande btn-aviso-whatsapp" target="_blank" rel="noopener" href="' + esc(linkAvisoWhatsApp(chamado)) + '">💬 Avisar o Leandro no WhatsApp</a></div>' +
+      '<p class="ajuda-aviso">Toque no botão verde para enviar ao Leandro ' + APP.whatsappTexto + ' o aviso já pronto, com código, OS, urgência, problema e link do painel.</p>' +
       '<div class="link-copiar"><input readonly id="link-acompanhar" value="' + esc(link) + '">' +
       '<button type="button" class="btn btn-escuro" id="btn-copiar-link">Copiar link</button></div>' +
       '<div class="acoes"><a class="btn btn-primario btn-grande" href="#acompanhar?c=' + encodeURIComponent(chamado.codigo) + '&k=' + encodeURIComponent(chamado.token) + '">Acompanhar meu chamado</a></div>' +
@@ -840,8 +1015,12 @@ async function enviarChamado(ev) {
     window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
   } catch (e) {
     console.error(e);
-    toast('Não consegui enviar agora. Confira a internet e tente de novo.');
-    btn.disabled = false; btn.textContent = 'Enviar chamado e gerar OS';
+    if (!aberturaChamadoConcluida) {
+      toast('Não consegui enviar agora. Confira a internet e tente de novo.');
+      btn.disabled = false; btn.textContent = 'Enviar chamado e gerar OS';
+    }
+  } finally {
+    aberturaChamadoEmAndamento = false;
   }
 }
 function copiar(texto) {

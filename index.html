@@ -59,6 +59,35 @@
   </div>
 </footer>
 <div id="toast" role="status"></div>
+<!-- Formulário estático oculto só para o Netlify Forms detectar os campos.
+     O envio real é feito por AJAX em app.js ao abrir um chamado, sem foto/senha. -->
+<form name="aviso-chamado" method="POST" data-netlify="true" data-netlify-honeypot="bot-field" hidden>
+  <input type="hidden" name="form-name" value="aviso-chamado">
+  <input type="hidden" name="subject" data-remove-prefix value="Novo chamado pelo site - Leandro Consultoria Digital 360">
+  <p hidden><label>Não preencha: <input type="text" name="bot-field" tabindex="-1" autocomplete="off"></label></p>
+  <input type="text" name="codigo">
+  <input type="text" name="os">
+  <input type="text" name="cliente">
+  <input type="tel" name="whatsapp">
+  <input type="email" name="email">
+  <input type="text" name="endereco">
+  <input type="text" name="cidade">
+  <input type="text" name="tipo">
+  <input type="text" name="urgencia">
+  <input type="text" name="equipamento">
+  <textarea name="problema"></textarea>
+  <input type="text" name="observacoes">
+  <input type="text" name="abertura">
+  <input type="text" name="abertura_iso">
+  <input type="text" name="sla_resposta">
+  <input type="text" name="sla_deslocamento">
+  <input type="text" name="sla_chegada">
+  <input type="text" name="sla_conclusao">
+  <input type="text" name="sla_pdf">
+  <input type="url" name="link_painel">
+  <input type="url" name="link_acompanhamento">
+  <textarea name="mensagem"></textarea>
+</form>
 <script src="app.js"></script>
 </body>
 </html>
