@@ -11,7 +11,7 @@ const APP = {
   siteCanonico: 'https://leandroinfo.netlify.app/',
   linkPainel: 'https://leandroinfo.netlify.app/#painel',
   formAvisoEmail: 'aviso-chamado',
-  versao: '1.3'
+  versao: '1.4'
 };
 const SLA_TABELA = {
   normal:  { resposta: 120, deslocamento: 240, chegada: 480, conclusao: 1440, pdf: 60 },
@@ -202,6 +202,26 @@ function visaoCliente(chamado) {
   return v;
 }
 
+/* ---------- localização automática do técnico ----------
+   O navegador exige a permissão uma vez. Depois de concedida (granted), o
+   painel liga o GPS sozinho e não pede de novo; em prompt, só pede num toque
+   do técnico (aceitar, iniciar deslocamento ou botão Ativar). */
+function decidirLocalizacao(permissao, opcoes) {
+  const o = opcoes || {};
+  if (o.semGeolocalizacao) return 'indisponivel';
+  if (permissao === 'granted') return 'iniciar-automatico';
+  if (permissao === 'denied') return o.toqueDoTecnico ? 'tentar-uma-vez' : 'mostrar-instrucao';
+  if (permissao === 'prompt') return o.toqueDoTecnico ? 'pedir-uma-vez' : 'mostrar-ativar';
+  return o.toqueDoTecnico ? 'pedir-uma-vez' : 'consultar';
+}
+function chamadoEmDeslocamento(lista) {
+  return (lista || []).filter(c => c && c.status === 'deslocamento')
+    .sort((a, b) => (b.atualizadoEm || b.abertura || 0) - (a.atualizadoEm || a.abertura || 0))[0] || null;
+}
+function deveEnviarLocalizacao(chamado) {
+  return !!(chamado && chamado.status === 'deslocamento' && chamado.localizacao);
+}
+
 /* ---------- avisos de abertura (e-mail, WhatsApp e Telegram) ---------- */
 function rotuloOS(chamado) {
   return chamado && chamado.osNumero ? String(chamado.osNumero) : 'A confirmar no painel';
@@ -323,6 +343,7 @@ if (typeof module !== 'undefined' && module.exports) {
     proximaEtapaSLA, marcarEtapa, novoChamado, visaoCliente, haversineKm, etaMinutos,
     normalizarCodigo, codigoChamado, fmtDuracao, fmtRestante, TEMAS, resolverTema, proximaPreferenciaTema,
     dadosAvisoChamado, mensagemAvisoWhatsApp, linkAvisoWhatsApp, payloadAvisoAutomatico,
+    decidirLocalizacao, chamadoEmDeslocamento, deveEnviarLocalizacao,
     payloadAvisoTelegram: payloadAvisoAutomatico, resumirTexto };
 }
 
@@ -1197,6 +1218,8 @@ function atualizarMapaCliente() {
 /* ---- painel do técnico ---- */
 let filtroPainel = 'todos';
 let gpsWatch = null, gpsChamadoId = null, ultimoEnvioGPS = 0;
+let gpsPermissao = 'desconhecida', gpsPosicaoAtual = null, gpsErroSinal = false;
+let gpsPermissaoConsultada = false, gpsObjetoPermissao = null;
 function tecnicoLiberado() { return sessionStorage.getItem('lic360:tecnico') === '1'; }
 async function vistaPainel() {
   marcarMenu('painel');
@@ -1221,6 +1244,7 @@ async function vistaPainel() {
     return;
   }
   assinarCaixaEntrada();
+  prepararLocalizacaoAutomatica();
   desenharPainel();
   aCada(30000, () => { if (location.hash.startsWith('#painel')) desenharPainel(true); });
 }
@@ -1267,6 +1291,7 @@ function desenharPainel(manterFiltro) {
   '<span style="margin-left:auto" class="acoes">' +
   '<button class="btn btn-linha" id="btn-teste">🧪 Chamado de teste</button>' +
   '<button class="btn btn-linha" id="btn-sair">Sair</button></span></div>' +
+  '<div id="gps-status-painel">' + htmlStatusGPS() + '</div>' +
   '<div class="indicadores">' +
     indicador(chamados.length, 'chamados no total') +
     indicador(abertos.length, 'em aberto') +
@@ -1295,11 +1320,12 @@ function desenharPainel(manterFiltro) {
         '<td>' + slaHtml + '</td><td>' + fmtDataHora(c.abertura) + '</td></tr>';
     }).join('') + '</tbody></table></div>'
     : '<div class="vazio"><div class="icone">📭</div><p>Nenhum chamado aqui ainda. Quando um cliente abrir pelo site, ele aparece nesta lista automaticamente — deixe esta página aberta no seu aparelho.</p></div>') +
-  '<div class="aviso aviso-info">📱 <strong>Como funciona:</strong> deixe o painel aberto para receber chamados novos. Ao tocar em <strong>“Iniciar deslocamento”</strong>, o celular pede a localização, o cliente recebe o link do mapa e acompanha você até a chegada. Ao <strong>finalizar</strong>, a localização some da tela do cliente e o PDF da OS é gerado.</div>' +
+  '<div class="aviso aviso-info">📱 <strong>Como funciona:</strong> deixe o painel aberto para receber chamados novos. A localização fica <strong>ativa automática</strong> depois da primeira permissão do navegador, sem pedir de novo. Ao tocar em <strong>“Iniciar deslocamento”</strong>, o cliente recebe o link do mapa e acompanha você até a chegada. Ao <strong>finalizar</strong>, a localização some da tela do cliente e o PDF da OS é gerado.</div>' +
   '</div>';
   document.querySelectorAll('[data-filtro]').forEach(b => b.onclick = () => { filtroPainel = b.dataset.filtro; desenharPainel(); });
   document.querySelectorAll('[data-abrir]').forEach(tr => tr.onclick = () => { location.hash = '#chamado-tecnico?id=' + encodeURIComponent(tr.dataset.abrir); });
-  $('#btn-sair').onclick = () => { sessionStorage.removeItem('lic360:tecnico'); vistaPainel(); };
+  ligarBotaoAtivarGPS();
+  $('#btn-sair').onclick = () => { pararGPS(); sessionStorage.removeItem('lic360:tecnico'); vistaPainel(); };
   $('#btn-teste').onclick = criarChamadoTeste;
 }
 function indicador(valor, rotulo, classe) {
@@ -1323,6 +1349,7 @@ async function vistaChamadoTecnico(params) {
   marcarMenu('painel');
   if (!tecnicoLiberado()) { location.hash = '#painel'; return; }
   assinarCaixaEntrada();
+  prepararLocalizacaoAutomatica();
   const id = params.get('id');
   const chamado = lerChamados().find(c => c.id === id);
   if (!chamado) {
@@ -1383,7 +1410,7 @@ function desenharDetalhe(manter) {
   '<small style="color:var(--mut)">' + esc(c.nome) + ' · ' + esc(fmtFone(c.whatsapp)) + ' · aberto em ' + fmtDataHora(c.abertura) + '</small></div>' +
   '<span class="status st-' + c.status + '" style="margin-left:auto;font-size:14px;padding:8px 14px">' + esc(STATUS[c.status] || c.status) + '</span></div>' +
   '<div class="acoes">' + botoesAcao(c) + '</div>' +
-  '<div id="gps-info"></div>' +
+  '<div id="gps-info">' + htmlStatusGPS() + '</div>' +
   (c.status === 'deslocamento' ? htmlMapa('mapa-tecnico') + '<div class="chegada" id="chegada-tecnico"></div>' : '') +
   '<div class="detalhe"><div>' +
     '<div class="cartao"><h3>Dados do atendimento</h3><p>' +
@@ -1421,6 +1448,7 @@ function desenharDetalhe(manter) {
     '</ul></div>' +
   '</div></div></div>';
   document.querySelectorAll('[data-acao]').forEach(b => b.onclick = () => acaoTecnico(b.dataset.acao));
+  ligarBotaoAtivarGPS();
   $('#btn-copiar-acomp').onclick = () => copiar(link);
   const btnGeo = $('#btn-geocodificar');
   if (btnGeo) btnGeo.onclick = async () => {
@@ -1449,7 +1477,7 @@ function desenharDetalhe(manter) {
     detalheAtual.mapa = new Mapa($('#mapa-tecnico'), { centro: c.localizacao || c.destino || undefined });
     ligarMapa(detalheAtual.mapa);
     atualizarMapaTecnico();
-    iniciarGPS(c);
+    prepararLocalizacaoAutomatica();
   }
 }
 function salvarFechamento(c) {
@@ -1471,48 +1499,146 @@ function atualizarMapaTecnico() {
       '<div class="indicador"><b>' + (eta == null ? '—' : eta + ' min') + '</b><span>tempo estimado</span></div>' +
       '<div class="indicador"><b>' + (c.localizacao ? fmtHora(c.localizacao.em) : '—') + '</b><span>última posição enviada</span></div>';
   }
-  const gps = $('#gps-info');
-  if (gps) gps.innerHTML = '<div class="aviso aviso-alerta">🚗 <strong>Deslocamento ativo:</strong> sua localização está sendo enviada para o cliente acompanhar no mapa. Mantenha esta tela aberta e a localização do celular ligada. Ao tocar em “Cheguei” ou finalizar, o envio para.</div>';
+  atualizarStatusGPS();
 }
-function iniciarGPS(c) {
-  if (gpsWatch != null && gpsChamadoId === c.id) return;
-  pararGPS();
-  if (!navigator.geolocation) { toast('Este aparelho não tem localização.'); return; }
-  gpsChamadoId = c.id;
-  gpsWatch = navigator.geolocation.watchPosition(async pos => {
-    if (!detalheAtual || detalheAtual.id !== c.id || detalheAtual.status !== 'deslocamento') return;
-    detalheAtual.localizacao = {
+function htmlStatusGPS() {
+  const emDeslocamento = !!(detalheAtual && detalheAtual.status === 'deslocamento') ||
+    !!chamadoEmDeslocamento(lerChamados());
+  if (!navigator.geolocation)
+    return '<div class="aviso aviso-erro">📍 <strong>Localização indisponível</strong> neste aparelho/navegador.</div>';
+  if (gpsPermissao === 'denied')
+    return '<div class="aviso aviso-erro">📍 <strong>Localização bloqueada.</strong> Libere uma vez nas permissões deste site no navegador (ícone ao lado do endereço → Permissões → Localização → Permitir). Depois ela fica automática, sem pedir de novo.' +
+      '<div class="acoes" style="margin-top:10px"><button class="btn btn-primario" data-ativar-gps>Ativar localização</button></div></div>';
+  if (gpsWatch != null || gpsPermissao === 'granted') {
+    const detalhe = gpsPosicaoAtual
+      ? 'atualizada às ' + fmtHora(gpsPosicaoAtual.em) + (gpsPosicaoAtual.precisao ? ' · precisão de ' + gpsPosicaoAtual.precisao + ' m' : '')
+      : (gpsErroSinal ? 'procurando sinal do GPS…' : 'procurando sua posição…');
+    return '<div class="aviso ' + (emDeslocamento ? 'aviso-alerta' : 'aviso-info') + '">📍 <strong>Localização ativa</strong> · ' + detalhe + '. ' +
+      (emDeslocamento
+        ? '🚗 Enviando automaticamente para o cliente acompanhar no mapa. Mantenha a tela aberta; ao tocar em “Cheguei”, finalizar ou cancelar, o envio para.'
+        : 'Ela só é enviada a um cliente durante um chamado em deslocamento.') + '</div>';
+  }
+  return '<div class="aviso aviso-info">📍 <strong>Localização automática:</strong> toque uma vez para permitir. Depois o navegador lembra e ela liga sozinha ao abrir o painel, sem solicitar de novo.' +
+    '<div class="acoes" style="margin-top:10px"><button class="btn btn-primario" data-ativar-gps>Ativar localização</button></div></div>';
+}
+function ligarBotaoAtivarGPS() {
+  document.querySelectorAll('[data-ativar-gps]').forEach(b => b.onclick = () => ativarLocalizacao(true));
+}
+function atualizarStatusGPS() {
+  ['#gps-status-painel', '#gps-info'].forEach(sel => {
+    const el = $(sel);
+    if (el) el.innerHTML = htmlStatusGPS();
+  });
+  ligarBotaoAtivarGPS();
+}
+async function consultarPermissaoGPS() {
+  if (!navigator.geolocation) { gpsPermissao = 'indisponivel'; return gpsPermissao; }
+  if (navigator.permissions && navigator.permissions.query) {
+    try {
+      const resultado = await navigator.permissions.query({ name: 'geolocation' });
+      gpsPermissao = resultado.state;
+      gpsPermissaoConsultada = true;
+      if (gpsObjetoPermissao !== resultado) {
+        gpsObjetoPermissao = resultado;
+        resultado.onchange = () => {
+          gpsPermissao = resultado.state;
+          if (gpsPermissao === 'granted') { LS.set('gpsPermitido', true); iniciarWatchGPS(); }
+          else if (gpsPermissao === 'denied') { LS.set('gpsPermitido', false); pararWatchGPS(); }
+          atualizarStatusGPS();
+        };
+      }
+      return gpsPermissao;
+    } catch {}
+  }
+  /* Navegador sem Permissions API: se já deu certo antes neste aparelho,
+     tenta ligar direto; se a permissão tiver sido revogada, o erro abaixo
+     marca como bloqueada e não fica pedindo em loop. */
+  gpsPermissao = LS.get('gpsPermitido', false) ? 'granted' : 'desconhecida';
+  return gpsPermissao;
+}
+async function prepararLocalizacaoAutomatica() {
+  if (!tecnicoLiberado()) return;
+  const permissao = await consultarPermissaoGPS();
+  if (decidirLocalizacao(permissao, { semGeolocalizacao: !navigator.geolocation }) === 'iniciar-automatico')
+    iniciarWatchGPS();
+  atualizarStatusGPS();
+}
+async function ativarLocalizacao(toqueDoTecnico) {
+  if (!navigator.geolocation) { atualizarStatusGPS(); return; }
+  const permissao = gpsPermissaoConsultada ? gpsPermissao : await consultarPermissaoGPS();
+  const decisao = decidirLocalizacao(permissao, { toqueDoTecnico: !!toqueDoTecnico });
+  if (['iniciar-automatico', 'pedir-uma-vez', 'tentar-uma-vez'].includes(decisao)) iniciarWatchGPS(true);
+  atualizarStatusGPS();
+}
+function iniciarWatchGPS(forcarNovaTentativa) {
+  if (!navigator.geolocation) return;
+  if (gpsWatch != null && !forcarNovaTentativa) { aplicarPosicaoAtual(); return; }
+  pararWatchGPS();
+  gpsErroSinal = false;
+  gpsWatch = navigator.geolocation.watchPosition(pos => {
+    gpsPermissao = 'granted';
+    gpsErroSinal = false;
+    LS.set('gpsPermitido', true);
+    gpsPosicaoAtual = {
       lat: pos.coords.latitude, lng: pos.coords.longitude,
       precisao: Math.round(pos.coords.accuracy || 0),
       velocidadeKmh: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : null,
       em: agora()
     };
-    atualizarMapaTecnico();
-    if (agora() - ultimoEnvioGPS > 5000) {
-      ultimoEnvioGPS = agora();
-      upsertChamado(detalheAtual);
-      await publicarLocalizacao(detalheAtual);
-    }
+    aplicarPosicaoAtual();
+    atualizarStatusGPS();
   }, erro => {
-    toast('Não consegui pegar sua localização. Permita o acesso à localização para o cliente acompanhar no mapa.');
-    const gps = $('#gps-info');
-    if (gps) gps.innerHTML = '<div class="aviso aviso-erro">📍 <strong>Localização bloqueada.</strong> Permita a localização deste site no navegador/celular e toque em “Iniciar deslocamento” de novo. Sem isso, o cliente não vê você no mapa.</div>';
+    if (erro && erro.code === 1) { /* PERMISSION_DENIED: não insistir em loop */
+      gpsPermissao = 'denied';
+      LS.set('gpsPermitido', false);
+      pararWatchGPS();
+      toast('Localização bloqueada. Libere nas permissões deste site; depois ela fica automática.');
+    } else {
+      gpsErroSinal = true; /* sem sinal/timeout: o watch continua tentando sozinho */
+    }
+    atualizarStatusGPS();
   }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 });
+  atualizarStatusGPS();
 }
-function pararGPS() {
+function aplicarPosicaoAtual() {
+  if (!gpsPosicaoAtual) return;
+  let alvo = (detalheAtual && detalheAtual.status === 'deslocamento') ? detalheAtual
+    : chamadoEmDeslocamento(lerChamados());
+  if (!alvo) return; /* fora de deslocamento: só mostra ativa no painel, não envia */
+  alvo.localizacao = gpsPosicaoAtual;
+  if (detalheAtual && detalheAtual.id === alvo.id) {
+    detalheAtual.localizacao = gpsPosicaoAtual;
+    atualizarMapaTecnico();
+  }
+  if (agora() - ultimoEnvioGPS > 5000 || gpsChamadoId !== alvo.id) {
+    ultimoEnvioGPS = agora();
+    gpsChamadoId = alvo.id;
+    upsertChamado(alvo);
+    publicarLocalizacao(alvo);
+  }
+}
+function pararWatchGPS() {
   if (gpsWatch != null && navigator.geolocation) navigator.geolocation.clearWatch(gpsWatch);
-  gpsWatch = null; gpsChamadoId = null;
+  gpsWatch = null;
 }
+function pararGPS() { pararWatchGPS(); gpsChamadoId = null; }
+/* Chegou/finalizou/cancelou: para de enviar ao cliente na hora. O GPS do
+   painel continua ativo (sem enviar a ninguém) para o próximo deslocamento
+   já começar automático, sem solicitar permissão de novo. */
+function pararEnvioLocalizacao() { gpsChamadoId = null; ultimoEnvioGPS = 0; }
 async function acaoTecnico(acao) {
   const c = detalheAtual;
   if (!c) return;
   salvarFechamento(c);
   if (acao === 'aceitar') {
+    ativarLocalizacao(true); /* se ainda não permitiu, pede uma vez neste toque */
     c.status = 'aceito'; marcarEtapa(c, 'resposta');
     registrar(c, 'Chamado aceito pelo técnico.');
     upsertChamado(c); await publicarEstado(c);
     toast('Chamado aceito. SLA de resposta cumprido.');
   } else if (acao === 'deslocar') {
+    ativarLocalizacao(true); /* concedida: começa na hora; senão pede uma vez neste toque */
+    ultimoEnvioGPS = 0;
     if (!c.destino) {
       try { c.destino = await geocodificar(c.endereco + ', ' + c.cidade); } catch {}
     }
@@ -1521,6 +1647,7 @@ async function acaoTecnico(acao) {
     registrar(c, 'Técnico iniciou o deslocamento. Link do mapa liberado para o cliente.');
     upsertChamado(c); await publicarEstado(c);
     desenharDetalhe();
+    aplicarPosicaoAtual();
     const texto = 'Olá, ' + c.nome + '! Aqui é o Leandro, da Leandro Informática & Consultoria. 🚗 Estou em deslocamento para o seu atendimento (chamado ' + c.codigo + ', OS ' + (c.osNumero || '') + '). Acompanhe minha chegada no mapa: ' + linkCliente(c) + ' — a localização some assim que eu finalizar o chamado.';
     window.open(linkWhatsCliente(c, texto), '_blank');
     toast('Deslocamento iniciado. Enviei o link do mapa para o cliente no WhatsApp.');
@@ -1530,7 +1657,7 @@ async function acaoTecnico(acao) {
     window.open(linkWhatsCliente(c, texto), '_blank');
     return;
   } else if (acao === 'cheguei') {
-    pararGPS();
+    pararEnvioLocalizacao();
     c.status = 'chegou'; c.localizacao = null;
     marcarEtapa(c, 'chegada');
     registrar(c, 'Técnico chegou ao local. Mapa de deslocamento encerrado.');
@@ -1554,13 +1681,13 @@ async function acaoTecnico(acao) {
     upsertChamado(c); await publicarEstado(c);
   } else if (acao === 'cancelar') {
     if (!confirm('Cancelar este chamado? O cliente verá o cancelamento e a localização sai do ar.')) return;
-    pararGPS();
+    pararEnvioLocalizacao();
     c.status = 'cancelado'; c.localizacao = null;
     registrar(c, 'Chamado cancelado pelo técnico.');
     upsertChamado(c); await publicarEstado(c);
   } else if (acao === 'finalizar') {
     if (!c.servicoFeito && !confirm('Você ainda não escreveu o serviço executado. Finalizar mesmo assim e gerar o PDF?')) return;
-    pararGPS();
+    pararEnvioLocalizacao();
     if (c.mapa) { const snap = c.mapa.snapshot(); if (snap && !(c.fotos && c.fotos.deslocamento)) { c.fotos = c.fotos || {}; c.fotos.deslocamento = snap; } }
     c.status = 'finalizado'; c.localizacao = null;
     marcarEtapa(c, 'resposta'); marcarEtapa(c, 'chegada'); marcarEtapa(c, 'servico'); marcarEtapa(c, 'conclusao');

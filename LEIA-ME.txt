@@ -1,6 +1,6 @@
 LEANDRO CONSULTORIA DIGITAL 360 — Leandro Informática & Consultoria
 Página profissional + chamado + OS + SLA automático + mapa de deslocamento + PDF
-Versão 1.3 · sem custo
+Versão 1.4 · sem custo
 Endereço oficial curto: https://leandroinfo.netlify.app/
 Painel do técnico: https://leandroinfo.netlify.app/#painel
 
@@ -41,9 +41,18 @@ O QUE TEM
     ambiente do Netlify. Sem a chave, com falha ou com a cota gratuita
     estourada, só esse aviso para: chamado, painel, e-mail e Telegram
     continuam normalmente, e o botão verde manual segue como reforço.
-- Deslocamento: ao tocar em "Iniciar deslocamento", o celular pede a localização,
-  abre o WhatsApp do cliente com o link do mapa e o cliente acompanha você em
-  mapa de ruas (OpenStreetMap), com distância, tempo estimado e chegada prevista.
+- Localização automática: o navegador exige permitir uma vez (botão "Ativar
+  localização" no painel, ou ao aceitar/iniciar o deslocamento). Depois disso,
+  ao abrir/entrar no painel ela liga sozinha e mostra "Localização ativa",
+  sem solicitar de novo enquanto o navegador mantiver a permissão. Fora de um
+  chamado em deslocamento ela não é enviada a cliente nenhum.
+- Deslocamento: ao tocar em "Iniciar deslocamento", se a permissão já existe
+  o envio começa na hora, sem pergunta; abre o WhatsApp do cliente com o link
+  do mapa e o cliente acompanha você em mapa de ruas (OpenStreetMap), com
+  distância, tempo estimado e chegada prevista. Se a página recarregar ou
+  reabrir durante o deslocamento, o envio retoma sozinho pelo chamado salvo.
+  Se a localização estiver bloqueada, o painel mostra a instrução curta e o
+  botão "Ativar localização", sem ficar pedindo em loop.
 - Ao tocar em "Cheguei" ou finalizar, o envio de localização para e o cliente
   deixa de ver o mapa.
 - Finalizar gera o PDF do atendimento: OS completa (número, dados, problema,
@@ -123,8 +132,11 @@ COMO TESTAR (2 aparelhos)
    com um endereço real -> enviar. Guarde o código e o link. Confira o botão
    verde "Avisar o Leandro no WhatsApp", o e-mail, o Telegram e o WhatsApp
    automático (se configurados).
-4. No painel, o chamado aparece sozinho. Abra, toque em Aceitar e depois em
-   "Iniciar deslocamento": permita a localização e envie o link no WhatsApp.
+4. No painel, confira "Localização ativa" (na primeira vez, toque em "Ativar
+   localização" e permita; depois ela liga sozinha). O chamado aparece
+   sozinho: abra, toque em Aceitar e depois em "Iniciar deslocamento" e envie
+   o link no WhatsApp. Recarregue a página no meio para conferir que o envio
+   retoma sem pedir permissão de novo.
 5. No aparelho do cliente, abra o link: o mapa mostra você se deslocando, com
    distância e tempo. Ande um pouco e confira o marcador mexendo.
 6. No painel, toque em "Cheguei ao local", depois "Iniciar serviço", escreva o
@@ -158,8 +170,11 @@ LIMITES HONESTOS DO CAMINHO GRATUITO
   senha de cliente pelo formulário.
 - O mapa usa OpenStreetMap gratuito e o endereço é localizado pelo Nominatim;
   endereço muito incompleto pode não ser encontrado (o painel avisa).
-- A localização só é enviada com a tela do chamado aberta e a permissão ativa.
-  Fechar a página ou bloquear a tela pode pausar o envio.
+- A localização só é enviada durante chamado em deslocamento, com o painel/
+  chamado aberto e a permissão ativa. Fechar a página ou bloquear a tela pode
+  pausar o envio; ao reabrir o painel, ela retoma sozinha se a permissão
+  continuar concedida. Se você apagar os dados do site ou revogar a permissão
+  no navegador, ele volta a pedir uma vez.
 - Tempo de chegada é estimativa (distância x velocidade média), não rota oficial.
 - O PDF é gerado no próprio aparelho, sem custo e sem enviar dados para fora.
 
