@@ -11,7 +11,7 @@ const APP = {
   siteCanonico: 'https://leandroinfo.netlify.app/',
   linkPainel: 'https://leandroinfo.netlify.app/#painel',
   formAvisoEmail: 'aviso-chamado',
-  versao: '1.4'
+  versao: '1.5'
 };
 const SLA_TABELA = {
   normal:  { resposta: 120, deslocamento: 240, chegada: 480, conclusao: 1440, pdf: 60 },
@@ -180,6 +180,9 @@ function novoChamado(dados, em) {
     equipamento: dados.equipamento || '', problema: dados.problema || '',
     urgencia: dados.urgencia || 'normal', observacoes: dados.observacoes || '',
     destino: dados.destino || null,
+    origem: dados.origem || 'site',
+    tecnicoNome: dados.tecnicoNome || '',
+    direcionamento: dados.direcionamento || null,
     status: 'novo', abertura: t, atualizadoEm: t,
     etapas: { abertura: t }, fotos: {}, servicoFeito: '', valor: '', garantia: '',
     avaliacao: null, pausadoTotalMs: 0, pausaInicio: null, pausaMotivo: '',
@@ -197,6 +200,9 @@ function registrar(chamado, texto, em) {
 function visaoCliente(chamado) {
   const v = JSON.parse(JSON.stringify(chamado));
   delete v.token;
+  if (v.direcionamento) v.direcionamento = { estado: v.direcionamento.estado || '',
+    tecnicoNome: v.direcionamento.tecnicoNome || v.tecnicoNome || '',
+    motivo: v.direcionamento.motivo || '' };
   if (v.status !== 'deslocamento') v.localizacao = null;
   if (v.status === 'finalizado' || v.status === 'cancelado') { v.localizacao = null; }
   return v;
@@ -220,6 +226,70 @@ function chamadoEmDeslocamento(lista) {
 }
 function deveEnviarLocalizacao(chamado) {
   return !!(chamado && chamado.status === 'deslocamento' && chamado.localizacao);
+}
+
+
+/* ---------- direcionamento inteligente (robô Lia) ----------
+   A Lia escolhe o técnico online/livre há mais tempo. Empate: menos
+   chamados hoje e depois menor distância (quando há localização dos dois
+   lados). O código da empresa é combinado entre os técnicos; no código
+   público vai só o hash dele, para o aplicativo do cliente e o painel
+   reconhecerem a equipe sem expor o código. Não é senha forte: quem tiver
+   o código entra como técnico, então ele fica só com a equipe. */
+const EMPRESA_CODIGO_HASH = '3680ef79f874f35ad8222a9b36afe12065f1afb86401eb4970cc533dfad2b2d2';
+const PRESENCA_VALIDADE_MS = 45000;
+const PRAZO_ACEITE_MS = 2 * 60 * 1000;
+function tecnicoOnline(t, em) {
+  return !!(t && t.online && t.atualizadoEm && (em || agora()) - t.atualizadoEm <= PRESENCA_VALIDADE_MS);
+}
+function tempoLivreMs(t, em) {
+  if (!t) return 0;
+  const desde = t.livreDesde || t.onlineDesde || t.atualizadoEm || (em || agora());
+  return Math.max(0, (em || agora()) - desde);
+}
+function distanciaTecnicoKm(t, chamado) {
+  if (!t || !t.localizacao || !chamado || !chamado.destino) return null;
+  return haversineKm(t.localizacao, chamado.destino);
+}
+function ordenarTecnicos(tecnicos, chamado, em) {
+  const t = em || agora();
+  return (tecnicos || []).filter(x => tecnicoOnline(x, t) && x.empresaHash === EMPRESA_CODIGO_HASH)
+    .slice().sort((a, b) => {
+      const livre = tempoLivreMs(b, t) - tempoLivreMs(a, t);
+      if (livre) return livre;
+      const hoje = (a.chamadosHoje || 0) - (b.chamadosHoje || 0);
+      if (hoje) return hoje;
+      const da = distanciaTecnicoKm(a, chamado), db = distanciaTecnicoKm(b, chamado);
+      if (da != null && db != null && da !== db) return da - db;
+      if (da != null && db == null) return -1;
+      if (da == null && db != null) return 1;
+      return String(a.nome || '').localeCompare(String(b.nome || ''));
+    });
+}
+function escolherTecnico(tecnicos, chamado, em, excluirIds) {
+  const excluir = new Set(excluirIds || []);
+  return ordenarTecnicos(tecnicos, chamado, em).find(t => !excluir.has(t.id)) || null;
+}
+function motivoDirecionamento(tecnico, chamado, em) {
+  if (!tecnico) return 'Nenhum técnico online no momento; chamado na fila.';
+  const livreMin = Math.round(tempoLivreMs(tecnico, em) / 60000);
+  const km = distanciaTecnicoKm(tecnico, chamado);
+  return 'Técnico online/livre há mais tempo (' + fmtDuracao(livreMin) + ')' +
+    ', ' + (tecnico.chamadosHoje || 0) + ' chamado(s) hoje' +
+    (km != null ? ', a ' + km.toFixed(1).replace('.', ',') + ' km do cliente' : '') + '.';
+}
+function classificarChamado(dados) {
+  const texto = ((dados && dados.problema) || '') + ' ' + ((dados && dados.equipamento) || '');
+  const categorias = [
+    ['rede', /wi-?fi|rede|internet|roteador|fibra|cabeamento/i],
+    ['impressora', /impressora|imprimir|toner|cartucho/i],
+    ['nao-liga', /n[aã]o liga|sem energia|queimou|fonte/i],
+    ['virus-seguranca', /v[ií]rus|hack|invad|senha|antiv[ií]rus/i],
+    ['sistema', /windows|linux|formatar|sistema|tela azul|atualiza/i],
+    ['hardware', /notebook|computador|pc|ssd|mem[oó]ria|tela|teclado|bateria/i]
+  ];
+  for (const [nome, re] of categorias) if (re.test(texto)) return nome;
+  return 'geral';
 }
 
 /* ---------- avisos de abertura (e-mail, WhatsApp e Telegram) ---------- */
@@ -344,6 +414,8 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizarCodigo, codigoChamado, fmtDuracao, fmtRestante, TEMAS, resolverTema, proximaPreferenciaTema,
     dadosAvisoChamado, mensagemAvisoWhatsApp, linkAvisoWhatsApp, payloadAvisoAutomatico,
     decidirLocalizacao, chamadoEmDeslocamento, deveEnviarLocalizacao,
+    EMPRESA_CODIGO_HASH, PRESENCA_VALIDADE_MS, PRAZO_ACEITE_MS, tecnicoOnline, tempoLivreMs,
+    ordenarTecnicos, escolherTecnico, motivoDirecionamento, classificarChamado,
     payloadAvisoTelegram: payloadAvisoAutomatico, resumirTexto };
 }
 
@@ -424,6 +496,9 @@ async function decifrar(texto, senha) {
 const SENHA_CANAL = 'leandro-informatica-consultoria-canal-v1';
 async function topicoCaixa() { return 'lic360/inbox/' + (await sha256hex(SENHA_CANAL)).slice(0, 32); }
 async function topicoChamado(codigo, token) { return 'lic360/ch/' + (await sha256hex(normalizarCodigo(codigo) + ':' + token)).slice(0, 40); }
+async function topicoPresenca() { return 'lic360/presenca/' + (await sha256hex(SENHA_CANAL + ':presenca')).slice(0, 32); }
+async function topicoRoteamento() { return 'lic360/roteamento/' + (await sha256hex(SENHA_CANAL + ':roteamento')).slice(0, 32); }
+async function topicoTecnico(tecnicoId) { return 'lic360/tec/' + (await sha256hex(SENHA_CANAL + ':tec:' + tecnicoId)).slice(0, 32); }
 
 /* ---- MQTT mínimo sobre WebSocket (brokers públicos gratuitos) ---- */
 const BROKERS = [
@@ -1164,8 +1239,13 @@ function desenharAcompanhamento(manterMapa) {
   } else if (chamado.status === 'cancelado') {
     topo = '<div class="aviso aviso-erro"><strong>Este chamado foi cancelado.</strong> Se precisar, abra um novo chamado ou chame no WhatsApp ' + APP.whatsappTexto + '.</div>';
   } else {
+    const dir = chamado.direcionamento;
     topo = '<div class="aviso aviso-info" style="font-size:17px"><strong>📩 Chamado recebido.</strong><br>' +
-      'Assim que o técnico sair para o seu endereço, esta tela passa a mostrar o deslocamento no mapa, com distância e tempo de chegada.</div>';
+      (dir && dir.estado === 'fila'
+        ? 'Nossa atendente virtual Lia colocou seu chamado na fila e já avisou a equipe. Assim que um técnico ficar online, ele é direcionado para você.'
+        : chamado.tecnicoNome
+          ? 'A Lia direcionou seu chamado para <strong>' + esc(chamado.tecnicoNome) + '</strong>. Assim que ele sair para o seu endereço, esta tela mostra o deslocamento no mapa.'
+          : 'Assim que o técnico sair para o seu endereço, esta tela passa a mostrar o deslocamento no mapa, com distância e tempo de chegada.') + '</div>';
   }
   corpo.innerHTML = topo +
     '<div class="detalhe" style="margin-top:18px"><div>' +
@@ -1176,6 +1256,7 @@ function desenharAcompanhamento(manterMapa) {
       '<p><strong>OS:</strong> ' + esc(chamado.osNumero || 'a confirmar') + ' · <strong>Chamado:</strong> ' + esc(chamado.codigo) + '<br>' +
       '<strong>Cliente:</strong> ' + esc(chamado.nome) + '<br><strong>Endereço:</strong> ' + esc(chamado.endereco) + (chamado.cidade ? ' - ' + esc(chamado.cidade) : '') + '<br>' +
       '<strong>Tipo:</strong> ' + esc(chamado.tipo) + ' · <strong>Urgência:</strong> ' + esc(URGENCIAS[chamado.urgencia] || chamado.urgencia) + '<br>' +
+      (chamado.tecnicoNome ? '<strong>Técnico:</strong> ' + esc(chamado.tecnicoNome) + '<br>' : '') +
       (chamado.equipamento ? '<strong>Equipamento:</strong> ' + esc(chamado.equipamento) + '<br>' : '') +
       '<strong>Problema:</strong> ' + esc(chamado.problema) + '</p>' +
       (chamado.servicoFeito ? '<p style="margin-top:10px"><strong>Serviço executado:</strong> ' + esc(chamado.servicoFeito) + '<br><strong>Valor:</strong> ' + esc(fmtMoeda(chamado.valor)) +
@@ -1244,9 +1325,10 @@ async function vistaPainel() {
     return;
   }
   assinarCaixaEntrada();
+  assinarPresencaERoteamento();
   prepararLocalizacaoAutomatica();
   desenharPainel();
-  aCada(30000, () => { if (location.hash.startsWith('#painel')) desenharPainel(true); });
+  aCada(15000, () => { verificarDirecionamentos(); if (location.hash.startsWith('#painel')) desenharPainel(true); });
 }
 let caixaAssinada = false;
 async function assinarCaixaEntrada() {
@@ -1262,6 +1344,9 @@ async function assinarCaixaEntrada() {
           const chamado = msg.chamado;
           if (!chamado.osNumero) chamado.osNumero = proximoOS();
           upsertChamado(chamado);
+          if (chamado.direcionamento) registrarDirecionamento(chamado, chamado.direcionamento.estado === 'fila'
+            ? 'Lia colocou o chamado na fila: nenhum técnico online.'
+            : 'Lia direcionou para ' + (chamado.direcionamento.tecnicoNome || 'técnico') + '. ' + (chamado.direcionamento.motivo || ''));
           await publicarEstado(chamado);
           toast('📩 Novo chamado ' + chamado.codigo + ' de ' + chamado.nome);
           if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
@@ -1271,6 +1356,159 @@ async function assinarCaixaEntrada() {
     } catch {}
   });
 }
+
+/* ---- presença dos técnicos e direcionamento da Lia (v1.5) ----
+   Técnicos do APK publicam presença (online, tempo livre, chamados hoje,
+   localização) e o painel mostra a equipe, a fila e o histórico. O painel
+   também é a reserva do roteamento: se o celular do cliente fechar ou o
+   prazo de aceite estourar sem resposta, ele redireciona ao próximo. */
+const tecnicosPresenca = new Map();
+let presencaAssinada = false;
+function registrarDirecionamento(chamado, texto) {
+  const lista = LS.get('historicoDirecionamento', []);
+  lista.unshift({ em: agora(), codigo: chamado.codigo, texto });
+  LS.set('historicoDirecionamento', lista.slice(0, 60));
+}
+async function assinarPresencaERoteamento() {
+  if (presencaAssinada) return;
+  presencaAssinada = true;
+  mqtt.assinar(await topicoPresenca(), async payload => {
+    try {
+      const msg = await decifrar(payload, SENHA_CANAL);
+      if (msg.tipo === 'presenca' && msg.tecnico && msg.tecnico.id &&
+          msg.tecnico.empresaHash === EMPRESA_CODIGO_HASH) {
+        tecnicosPresenca.set(msg.tecnico.id, msg.tecnico);
+        if (location.hash.startsWith('#painel')) desenharPainel(true);
+      }
+    } catch {}
+  });
+  mqtt.assinar(await topicoRoteamento(), async payload => {
+    try {
+      const msg = await decifrar(payload, SENHA_CANAL);
+      if (!msg.codigo) return;
+      const chamado = lerChamados().find(c => normalizarCodigo(c.codigo) === normalizarCodigo(msg.codigo));
+      if (!chamado) return;
+      let mudou = false;
+      if (msg.tipo === 'direcionamento' && msg.direcionamento) {
+        chamado.direcionamento = msg.direcionamento;
+        chamado.tecnicoNome = msg.direcionamento.tecnicoNome || chamado.tecnicoNome || '';
+        registrarDirecionamento(chamado, msg.texto || ('Direcionamento: ' + msg.direcionamento.estado));
+        mudou = true;
+      } else if (msg.tipo === 'resposta-atribuicao') {
+        registrarDirecionamento(chamado, (msg.tecnicoNome || 'Técnico') +
+          (msg.aceito ? ' aceitou o chamado.' : ' recusou; Lia redireciona ao próximo.'));
+        mudou = true;
+      } else if (msg.tipo === 'atualizacao-chamado') {
+        if (msg.status) chamado.status = msg.status;
+        if (msg.tecnicoNome) chamado.tecnicoNome = msg.tecnicoNome;
+        if (msg.etapas) chamado.etapas = { ...chamado.etapas, ...msg.etapas };
+        if (msg.servicoFeito) chamado.servicoFeito = msg.servicoFeito;
+        if (msg.texto) registrar(chamado, msg.texto);
+        mudou = true;
+      }
+      if (mudou) {
+        upsertChamado(chamado);
+        if (detalheAtual && detalheAtual.id === chamado.id) { detalheAtual = chamado; desenharDetalhe(true); }
+        else if (location.hash.startsWith('#painel')) desenharPainel(true);
+      }
+    } catch {}
+  });
+}
+function listaTecnicos() { return Array.from(tecnicosPresenca.values()); }
+async function publicarDirecionamento(chamado, texto) {
+  const topico = await topicoRoteamento();
+  mqtt.publicar(topico, await cifrar({ tipo: 'direcionamento', em: agora(), codigo: chamado.codigo,
+    direcionamento: chamado.direcionamento, texto }, SENHA_CANAL), { qos: 1 });
+  await publicarEstado(chamado);
+}
+async function atribuirPeloPainel(chamado, tecnico, motivoExtra) {
+  const tentativas = (chamado.direcionamento && chamado.direcionamento.tentativas) || [];
+  tentativas.push({ tecnicoId: tecnico.id, tecnicoNome: tecnico.nome, em: agora(), resultado: 'aguardando' });
+  chamado.direcionamento = { estado: 'aguardando-aceite', tecnicoId: tecnico.id, tecnicoNome: tecnico.nome,
+    motivo: motivoDirecionamento(tecnico, chamado), atribuidoEm: agora(),
+    prazoAceite: agora() + PRAZO_ACEITE_MS, tentativas, categoria: classificarChamado(chamado) };
+  chamado.tecnicoNome = tecnico.nome;
+  upsertChamado(chamado);
+  const topico = await topicoTecnico(tecnico.id);
+  mqtt.publicar(topico, await cifrar({ tipo: 'atribuicao', em: agora(), chamado,
+    prazoAceite: chamado.direcionamento.prazoAceite, motivo: chamado.direcionamento.motivo }, SENHA_CANAL), { qos: 1 });
+  registrarDirecionamento(chamado, 'Painel direcionou para ' + tecnico.nome + '. ' +
+    chamado.direcionamento.motivo + (motivoExtra ? ' ' + motivoExtra : ''));
+  await publicarDirecionamento(chamado, 'Direcionado para ' + tecnico.nome + ' pelo painel.');
+}
+/* Reserva do roteamento: só age com folga depois do prazo, para não
+   disputar com o aplicativo do cliente, que é quem direciona primeiro. */
+async function verificarDirecionamentos() {
+  if (!tecnicoLiberado()) return;
+  for (const chamado of lerChamados()) {
+    const d = chamado.direcionamento;
+    if (!d || ['finalizado', 'cancelado'].includes(chamado.status)) continue;
+    const tentativas = d.tentativas || [];
+    const excluir = tentativas.filter(t => t.resultado !== 'aguardando').map(t => t.tecnicoId);
+    if (d.estado === 'aguardando-aceite' && d.prazoAceite && agora() > d.prazoAceite + 30000) {
+      tentativas.forEach(t => { if (t.tecnicoId === d.tecnicoId && t.resultado === 'aguardando') t.resultado = 'sem-resposta'; });
+      excluir.push(d.tecnicoId);
+      const proximo = escolherTecnico(listaTecnicos(), chamado, agora(), excluir);
+      if (proximo) await atribuirPeloPainel(chamado, proximo, 'O anterior não respondeu em 2 minutos.');
+      else {
+        chamado.direcionamento = { ...d, estado: 'fila', tentativas };
+        upsertChamado(chamado);
+        registrarDirecionamento(chamado, 'Sem técnico online para redirecionar; chamado na fila.');
+        await publicarDirecionamento(chamado, 'Chamado na fila aguardando técnico online.');
+      }
+    } else if (d.estado === 'fila' && agora() - (d.atribuidoEm || chamado.abertura) > 60000) {
+      const proximo = escolherTecnico(listaTecnicos(), chamado, agora(), excluir);
+      if (proximo) await atribuirPeloPainel(chamado, proximo, 'Técnico ficou online com o chamado na fila.');
+    }
+  }
+}
+function htmlTecnicosEFila(chamados) {
+  const tecnicos = ordenarTecnicos(listaTecnicos(), null)
+    .concat(listaTecnicos().filter(t => !tecnicoOnline(t)).sort((a, b) => (b.atualizadoEm || 0) - (a.atualizadoEm || 0)));
+  const fila = chamados.filter(c => c.direcionamento && ['fila', 'aguardando-aceite'].includes(c.direcionamento.estado) &&
+    !['finalizado', 'cancelado'].includes(c.status));
+  const historico = LS.get('historicoDirecionamento', []);
+  let html = '<h3 style="margin:22px 0 10px;color:var(--navy)">🤖 Lia — técnicos e direcionamento</h3>';
+  html += tecnicos.length
+    ? '<div class="tabela-wrap"><table><thead><tr><th>Técnico</th><th>Status</th><th>Online há</th><th>Livre há</th><th>Chamados hoje</th></tr></thead><tbody>' +
+      tecnicos.map(t => {
+        const online = tecnicoOnline(t);
+        return '<tr><td><strong>' + esc(t.nome) + '</strong></td>' +
+          '<td>' + (online ? '<span class="status st-aceito">🟢 online</span>' : '<span class="status st-cancelado">⚪ offline</span>') + '</td>' +
+          '<td>' + (t.onlineDesde ? fmtDuracao((agora() - t.onlineDesde) / 60000) : '—') + '</td>' +
+          '<td>' + (online ? fmtDuracao(tempoLivreMs(t) / 60000) : '—') + '</td>' +
+          '<td>' + (t.chamadosHoje || 0) + '</td></tr>';
+      }).join('') + '</tbody></table></div>'
+    : '<div class="vazio"><div class="icone">🧑‍🔧</div><p>Nenhum técnico do aplicativo apareceu ainda. No APK, o técnico entra no modo Técnico com nome, PIN e o código da empresa, e toca em ficar online.</p></div>';
+  html += '<div class="detalhe" style="margin-top:16px"><div class="cartao"><h3>📥 Fila de direcionamento</h3>' +
+    (fila.length ? fila.map(c => '<div class="sla-item"><div class="sla-cab"><b>' + esc(c.codigo) + ' · ' + esc(c.nome) + '</b>' +
+      '<span class="sla-mini ' + (c.direcionamento.estado === 'fila' ? 'sla-atencao' : 'sla-ok') + '">' +
+      (c.direcionamento.estado === 'fila' ? 'na fila, aguardando técnico online'
+        : 'aguardando aceite de ' + esc(c.direcionamento.tecnicoNome || '')) + '</span></div>' +
+      '<small style="color:var(--mut)">' + esc(c.direcionamento.motivo || '') + '</small></div>').join('')
+      : '<p>Nenhum chamado aguardando direcionamento.</p>') + '</div>' +
+    '<div class="cartao"><h3>🧭 Histórico de direcionamento</h3>' +
+    (historico.length ? '<ul class="linha-tempo">' + historico.slice(0, 12).map(h =>
+      '<li><span class="ponto">•</span><div><strong>' + esc(h.codigo) + '</strong> — ' + esc(h.texto) +
+      '<small>' + fmtDataHora(h.em) + '</small></div></li>').join('') + '</ul>'
+      : '<p>Quando a Lia direcionar um chamado, o motivo aparece aqui.</p>') + '</div></div>';
+  return html;
+}
+function htmlDirecionamentoDetalhe(c) {
+  const d = c.direcionamento;
+  if (!d) return '';
+  const estados = { fila: '📥 Na fila, aguardando técnico online', 'aguardando-aceite': '⏳ Aguardando aceite do técnico',
+    aceito: '✅ Aceito pelo técnico', atribuido: '🧭 Direcionado' };
+  return '<div class="cartao" style="margin-top:16px"><h3>🤖 Direcionamento da Lia</h3><p>' +
+    '<strong>Estado:</strong> ' + esc(estados[d.estado] || d.estado) +
+    (d.tecnicoNome ? '<br><strong>Técnico:</strong> ' + esc(d.tecnicoNome) : '') +
+    (d.categoria ? '<br><strong>Categoria:</strong> ' + esc(d.categoria) : '') +
+    (d.motivo ? '<br><strong>Motivo:</strong> ' + esc(d.motivo) : '') + '</p>' +
+    ((d.tentativas || []).length ? '<ul class="linha-tempo">' + d.tentativas.map(t =>
+      '<li><span class="ponto">•</span><div>' + esc(t.tecnicoNome) + ' — ' + esc(t.resultado) +
+      '<small>' + fmtDataHora(t.em) + '</small></div></li>').join('') + '</ul>' : '') + '</div>';
+}
+
 function desenharPainel(manterFiltro) {
   const chamados = lerChamados().slice().sort((a, b) =>
     (riscoSLA(b) - riscoSLA(a)) || (b.abertura - a.abertura));
@@ -1315,11 +1553,13 @@ function desenharPainel(manterFiltro) {
         '<td><strong>' + esc(c.nome) + '</strong><br>' + esc(fmtFone(c.whatsapp)) + '<br><small>' + esc(c.endereco) + '</small></td>' +
         '<td>' + esc(c.problema.slice(0, 90)) + (c.problema.length > 90 ? '…' : '') + '</td>' +
         '<td><span class="status st-' + c.status + '">' + esc(STATUS[c.status] || c.status) + '</span>' +
+        (c.tecnicoNome ? '<br><small>🧑‍🔧 ' + esc(c.tecnicoNome) + '</small>' : '') +
         (c.pausaInicio ? '<br><small style="color:var(--amber);font-weight:700">⏸️ pausado</small>' : '') + '</td>' +
         '<td class="urgencia urg-' + c.urgencia + '">' + esc(URGENCIAS[c.urgencia] || c.urgencia) + '</td>' +
         '<td>' + slaHtml + '</td><td>' + fmtDataHora(c.abertura) + '</td></tr>';
     }).join('') + '</tbody></table></div>'
     : '<div class="vazio"><div class="icone">📭</div><p>Nenhum chamado aqui ainda. Quando um cliente abrir pelo site, ele aparece nesta lista automaticamente — deixe esta página aberta no seu aparelho.</p></div>') +
+  htmlTecnicosEFila(chamados) +
   '<div class="aviso aviso-info">📱 <strong>Como funciona:</strong> deixe o painel aberto para receber chamados novos. A localização fica <strong>ativa automática</strong> depois da primeira permissão do navegador, sem pedir de novo. Ao tocar em <strong>“Iniciar deslocamento”</strong>, o cliente recebe o link do mapa e acompanha você até a chegada. Ao <strong>finalizar</strong>, a localização some da tela do cliente e o PDF da OS é gerado.</div>' +
   '</div>';
   document.querySelectorAll('[data-filtro]').forEach(b => b.onclick = () => { filtroPainel = b.dataset.filtro; desenharPainel(); });
@@ -1349,6 +1589,7 @@ async function vistaChamadoTecnico(params) {
   marcarMenu('painel');
   if (!tecnicoLiberado()) { location.hash = '#painel'; return; }
   assinarCaixaEntrada();
+  assinarPresencaERoteamento();
   prepararLocalizacaoAutomatica();
   const id = params.get('id');
   const chamado = lerChamados().find(c => c.id === id);
@@ -1427,6 +1668,7 @@ function desenharDetalhe(manter) {
     '<button class="btn btn-linha" id="btn-copiar-acomp">🔗 Copiar link de acompanhamento</button>' +
     (c.destino ? '' : '<button class="btn btn-linha" id="btn-geocodificar">📍 Localizar endereço no mapa</button>') +
     '</div><div class="link-copiar"><input readonly value="' + esc(link) + '"></div></div>' +
+    htmlDirecionamentoDetalhe(c) +
     '<div class="cartao" style="margin-top:16px"><h3>Etapas</h3>' + htmlLinhaTempo(c) + '</div>' +
     htmlSLA(c) +
   '</div><div>' +

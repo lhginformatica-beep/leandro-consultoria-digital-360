@@ -1,6 +1,6 @@
 LEANDRO CONSULTORIA DIGITAL 360 — Leandro Informática & Consultoria
 Página profissional + chamado + OS + SLA automático + mapa de deslocamento + PDF
-Versão 1.4 · sem custo
+Versão 1.5 · sem custo
 Endereço oficial curto: https://leandroinfo.netlify.app/
 Painel do técnico: https://leandroinfo.netlify.app/#painel
 
@@ -59,6 +59,25 @@ O QUE TEM
   serviço, valor, garantia), etapas com horário, tabela de SLA prazo x realizado
   e imagem de cada etapa (foto do atendimento ou registro automático).
   O cliente também baixa o PDF pelo link de acompanhamento e pode avaliar.
+
+
+- Robô de atendimento Lia (APK Android, v1.5 do painel): o cliente conversa
+  com a Lia no aplicativo, ela faz a triagem uma pergunta por vez, abre o
+  chamado no mesmo canal do site (painel, OS, SLA e avisos e-mail/Telegram/
+  WhatsApp) e direciona para o técnico online/livre há mais tempo; empate
+  por menos chamados hoje e menor distância. O técnico tem 2 minutos para
+  aceitar no modo Técnico do APK; recusa ou silêncio redireciona ao próximo
+  sem duplicar o chamado. Sem ninguém online, o chamado fica na fila, o
+  cliente é avisado com transparência e o Leandro recebe os avisos. O painel
+  mostra técnicos online/offline, tempo livre, fila, chamados atribuídos e o
+  histórico com o motivo de cada direcionamento, e funciona como reserva do
+  roteamento se o celular do cliente fechar. Código da empresa combinado com
+  a equipe, entregue ao Leandro à parte (no código público vai só o hash dele; quem souber o
+  código entra como técnico, então ele fica só com a equipe; trocar o código
+  exige gerar nova versão do APK e do site). Limites honestos: tempo real
+  pelos brokers MQTT públicos gratuitos, que podem cair ou mudar as regras;
+  técnico precisa de internet e tela ligada no modo online; presença vence
+  em 45 segundos sem sinal; não é cofre, não peça senha de cliente.
 
 CONFIGURAR O AVISO POR E-MAIL (Netlify Forms, uma vez só)
 1. Publique esta versão no repositório lhginformatica-beep/leandro-consultoria-digital-360
