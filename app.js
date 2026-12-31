@@ -11,7 +11,7 @@ const APP = {
   siteCanonico: 'https://leandroinfo.netlify.app/',
   linkPainel: 'https://leandroinfo.netlify.app/#painel',
   formAvisoEmail: 'aviso-chamado',
-  versao: '1.2'
+  versao: '1.3'
 };
 const SLA_TABELA = {
   normal:  { resposta: 120, deslocamento: 240, chegada: 480, conclusao: 1440, pdf: 60 },
@@ -295,9 +295,10 @@ function mensagemAvisoWhatsApp(chamado) {
 function linkAvisoWhatsApp(chamado) {
   return 'https://wa.me/' + APP.whatsapp + '?text=' + encodeURIComponent(mensagemAvisoWhatsApp(chamado));
 }
-/* Payload enxuto para a Netlify Function do Telegram: sem foto, sem senha e
-   sem o link/token de acompanhamento do cliente. */
-function payloadAvisoTelegram(chamado) {
+/* Payload enxuto para a Netlify Function dos avisos automáticos (Telegram e
+   WhatsApp via pingwa): sem foto, sem senha e sem o link/token de
+   acompanhamento do cliente. Nenhuma chave vai no navegador. */
+function payloadAvisoAutomatico(chamado) {
   return {
     codigo: chamado.codigo || '',
     os: rotuloOS(chamado),
@@ -321,7 +322,8 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = { APP, SLA_TABELA, ETAPAS, STATUS, criarSLA, estadoSLA, limiteSLA, riscoSLA,
     proximaEtapaSLA, marcarEtapa, novoChamado, visaoCliente, haversineKm, etaMinutos,
     normalizarCodigo, codigoChamado, fmtDuracao, fmtRestante, TEMAS, resolverTema, proximaPreferenciaTema,
-    dadosAvisoChamado, mensagemAvisoWhatsApp, linkAvisoWhatsApp, payloadAvisoTelegram, resumirTexto };
+    dadosAvisoChamado, mensagemAvisoWhatsApp, linkAvisoWhatsApp, payloadAvisoAutomatico,
+    payloadAvisoTelegram: payloadAvisoAutomatico, resumirTexto };
 }
 
 /* ================= navegador ================= */
@@ -539,18 +541,18 @@ async function avisarChamadoPorEmail(chamado, linkAcompanhamento) {
     return false;
   }
 }
-async function avisarChamadoTelegram(chamado) {
+async function avisarChamadoAutomatico(chamado) {
   try {
     const resposta = await fetchComTimeout('/.netlify/functions/aviso-chamado', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payloadAvisoTelegram(chamado)),
+      body: JSON.stringify(payloadAvisoAutomatico(chamado)),
       keepalive: true
     }, 8000);
-    if (!resposta.ok) console.warn('Aviso no Telegram não enviado (não configurado ou indisponível):', resposta.status);
+    if (!resposta.ok) console.warn('Avisos automáticos não enviados (não configurados ou indisponíveis):', resposta.status);
     return resposta.ok;
   } catch (e) {
-    console.warn('Aviso no Telegram indisponível neste endereço; chamado mantido no painel.');
+    console.warn('Avisos automáticos indisponíveis neste endereço; chamado mantido no painel.');
     return false;
   }
 }
@@ -996,16 +998,17 @@ async function enviarChamado(ev) {
     const link = linkCliente(chamado);
     aberturaChamadoConcluida = true;
     // Avisos ao Leandro sem travar a tela do cliente: e-mail (Netlify Forms)
-    // e Telegram (Netlify Function, se configurada). Falha aqui não cancela
-    // nem duplica o chamado; o botão de WhatsApp abaixo é o reforço manual.
+    // e Telegram/WhatsApp automático (Netlify Function, se configurada).
+    // Falha ou limite de cota aqui não cancela nem duplica o chamado; o botão
+    // de WhatsApp abaixo continua como reforço manual.
     void avisarChamadoPorEmail(chamado, link);
-    void avisarChamadoTelegram(chamado);
+    void avisarChamadoAutomatico(chamado);
     $('#resultado-chamado').innerHTML =
       '<div class="aviso aviso-ok"><strong>✅ Chamado aberto e OS gerada!</strong><br>' +
       'Guarde seu código de acompanhamento. Quando o técnico sair para o seu atendimento, você recebe o link do mapa neste WhatsApp e também pode abrir pelo código abaixo.</div>' +
       '<div class="codigo-grande">' + esc(chamado.codigo) + '</div>' +
       '<div class="acoes"><a class="btn btn-zap btn-grande btn-aviso-whatsapp" target="_blank" rel="noopener" href="' + esc(linkAvisoWhatsApp(chamado)) + '">💬 Avisar o Leandro no WhatsApp</a></div>' +
-      '<p class="ajuda-aviso">Toque no botão verde para enviar ao Leandro ' + APP.whatsappTexto + ' o aviso já pronto, com código, OS, urgência, problema e link do painel.</p>' +
+      '<p class="ajuda-aviso">Se quiser reforçar, toque no botão verde para enviar ao Leandro ' + APP.whatsappTexto + ' o aviso já pronto, com código, OS, urgência, problema e link do painel.</p>' +
       '<div class="link-copiar"><input readonly id="link-acompanhar" value="' + esc(link) + '">' +
       '<button type="button" class="btn btn-escuro" id="btn-copiar-link">Copiar link</button></div>' +
       '<div class="acoes"><a class="btn btn-primario btn-grande" href="#acompanhar?c=' + encodeURIComponent(chamado.codigo) + '&k=' + encodeURIComponent(chamado.token) + '">Acompanhar meu chamado</a></div>' +

@@ -1,6 +1,6 @@
 LEANDRO CONSULTORIA DIGITAL 360 — Leandro Informática & Consultoria
 Página profissional + chamado + OS + SLA automático + mapa de deslocamento + PDF
-Versão 1.2 · sem custo
+Versão 1.3 · sem custo
 Endereço oficial curto: https://leandroinfo.netlify.app/
 Painel do técnico: https://leandroinfo.netlify.app/#painel
 
@@ -33,6 +33,14 @@ O QUE TEM
     painel. Só funciona depois de cadastrar TELEGRAM_BOT_TOKEN e
     TELEGRAM_CHAT_ID nas variáveis de ambiente do Netlify. Sem configurar,
     ou se falhar, o chamado abre normalmente do mesmo jeito.
+  * WhatsApp automático opcional via pingwa.dev (plano gratuito, até 30
+    mensagens/mês, podendo ser menos conforme o país; não contratar plano
+    pago), pela mesma Netlify Function, com código, OS a confirmar, cliente,
+    WhatsApp do cliente, urgência, problema resumido, SLA de resposta e link
+    do painel. Só funciona depois de cadastrar PINGWA_KEY nas variáveis de
+    ambiente do Netlify. Sem a chave, com falha ou com a cota gratuita
+    estourada, só esse aviso para: chamado, painel, e-mail e Telegram
+    continuam normalmente, e o botão verde manual segue como reforço.
 - Deslocamento: ao tocar em "Iniciar deslocamento", o celular pede a localização,
   abre o WhatsApp do cliente com o link do mapa e o cliente acompanha você em
   mapa de ruas (OpenStreetMap), com distância, tempo estimado e chegada prevista.
@@ -83,16 +91,38 @@ variáveis de ambiente do Netlify.
 Obs.: sem essas variáveis, nada quebra: o chamado abre, o painel recebe, o
 e-mail e o botão de WhatsApp continuam funcionando.
 
+CONFIGURAR O AVISO AUTOMÁTICO NO WHATSAPP (pingwa.dev gratuito, uma vez só)
+NUNCA mande a chave do pingwa no chat, no GitHub ou em print. Ela vai direto
+nas variáveis de ambiente do Netlify. Não contrate plano pago: se qualquer
+tela pedir pagamento, pare e avise antes.
+1. No pingwa.dev, crie/entre na conta gratuita com o WhatsApp do Leandro
+   (21) 97054-2015 e pegue a chave de envio (API key) no painel do serviço,
+   seguindo o cadastro dele. Guarde a chave só para colar no Netlify.
+2. No Netlify, abra o projeto leandroinfo -> Project configuration ->
+   Environment variables -> Add a variable. Cadastre, para produção:
+   PINGWA_KEY = chave de envio do pingwa
+   Se aparecer opção de marcar como segredo/secret, marque.
+3. Faça um novo deploy (Deploys -> Trigger deploy) para a função enxergar a
+   variável. Depois abra um chamado de teste pelo site e confira se o aviso
+   chegou no WhatsApp com o link do painel.
+Limite do caminho gratuito: até 30 mensagens/mês no pingwa, podendo ser
+menos conforme o país. Cada chamado aberto consome 1 mensagem (repetição do
+mesmo código não duplica, pela chave de idempotência). Se a cota acabar, o
+WhatsApp automático pausa até renovar, sem custo e sem travar nada: painel,
+e-mail, Telegram e botão manual continuam. Não vai foto, senha nem token de
+acompanhamento nesse aviso.
+
 COMO TESTAR (2 aparelhos)
 1. Use o endereço oficial https://leandroinfo.netlify.app/ (Netlify ligado ao
    repositório lhginformatica-beep/leandro-consultoria-digital-360; cada push
    na main atualiza o site). O GitHub Pages continua como reserva, sem os
-   avisos automáticos de e-mail/Telegram.
+   avisos automáticos de e-mail/Telegram/WhatsApp.
 2. No seu celular, abra https://leandroinfo.netlify.app/#painel -> crie seu PIN
    no primeiro acesso -> deixe o painel aberto.
 3. No outro aparelho (ou aba anônima), abra o site -> Abrir chamado -> preencha
    com um endereço real -> enviar. Guarde o código e o link. Confira o botão
-   verde "Avisar o Leandro no WhatsApp", o e-mail e o Telegram (se configurado).
+   verde "Avisar o Leandro no WhatsApp", o e-mail, o Telegram e o WhatsApp
+   automático (se configurados).
 4. No painel, o chamado aparece sozinho. Abra, toque em Aceitar e depois em
    "Iniciar deslocamento": permita a localização e envie o link no WhatsApp.
 5. No aparelho do cliente, abra o link: o mapa mostra você se deslocando, com
@@ -104,16 +134,19 @@ COMO TESTAR (2 aparelhos)
 
 LIMITES HONESTOS DO CAMINHO GRATUITO
 - O número da OS é gerado quando o painel do técnico recebe o chamado. Por
-  isso, o aviso imediato (e-mail/WhatsApp/Telegram) pode trazer "OS: A
-  confirmar no painel"; o código do chamado já vai certo e é ele que liga
+  isso, o aviso imediato (e-mail/WhatsApp manual e automático/Telegram) pode
+  trazer "OS: A confirmar no painel"; o código do chamado já vai certo e é
+  ele que liga
   tudo. Com o painel aberto, a OS aparece no painel e no acompanhamento.
 - As submissões do aviso por e-mail ficam guardadas na aba Forms do Netlify
   (dados do chamado, sem foto e sem senha). Apague submissões antigas de vez
   em quando se quiser guardar menos dados.
-- A função do Telegram é um endereço público do site: ela valida os dados,
-  limita tamanho e repetições e só manda para o chat configurado, mas um
-  abuso insistente pode gerar aviso falso. Se acontecer, troque o token no
-  BotFather (/revoke) e atualize a variável no Netlify.
+- A função de avisos é um endereço público do site: ela valida os dados,
+  limita tamanho e repetições, não duplica o mesmo código por canal e só
+  manda para o chat/WhatsApp configurados, mas um abuso insistente pode
+  gerar aviso falso e consumir a cota gratuita do pingwa. Se acontecer,
+  troque o token no BotFather (/revoke) e/ou gere outra chave no pingwa,
+  atualizando as variáveis no Netlify.
 - Sem servidor próprio: o tempo real usa brokers MQTT públicos gratuitos
   (EMQX/HiveMQ/Mosquitto). Se eles caírem ou mudarem as regras, chamado novo e
   mapa ao vivo param até voltarem; o painel e os dados já recebidos continuam.
@@ -135,8 +168,9 @@ ARQUIVOS
   formulário oculto "aviso-chamado" para o Netlify Forms detectar)
 - logo.png / simbolo.png / icon.png — logo escolhida (opção 4)
 - netlify.toml — publicação na raiz + pasta de funções, sem segredo
-- netlify/functions/aviso-chamado.js — aviso no Telegram (segredos só nas
-  variáveis de ambiente TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID)
+- netlify/functions/aviso-chamado.js — avisos automáticos no Telegram e no
+  WhatsApp via pingwa (segredos só nas variáveis de ambiente
+  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID e PINGWA_KEY)
 - test/logic.test.js — testes da lógica e dos avisos
-- test/aviso-chamado.test.js — testes da função do Telegram com fetch simulado
+- test/aviso-chamado.test.js — testes da função de avisos com fetch simulado
   Rodar: node test/logic.test.js && node test/aviso-chamado.test.js

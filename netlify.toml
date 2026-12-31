@@ -1,7 +1,8 @@
 # Leandro Consultoria Digital 360 — publicação gratuita no Netlify.
-# O site continua na raiz do repositório; a função do Telegram fica em
-# netlify/functions. Nenhum segredo vai neste arquivo: TELEGRAM_BOT_TOKEN e
-# TELEGRAM_CHAT_ID são variáveis de ambiente cadastradas no painel do Netlify.
+# O site continua na raiz do repositório; a função de avisos (Telegram e
+# WhatsApp via pingwa) fica em netlify/functions. Nenhum segredo vai neste
+# arquivo: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID e PINGWA_KEY são variáveis
+# de ambiente cadastradas no painel do Netlify.
 [build]
   publish = "."
   functions = "netlify/functions"
