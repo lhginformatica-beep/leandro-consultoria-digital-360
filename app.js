@@ -11,7 +11,7 @@ const APP = {
   siteCanonico: 'https://leandroinfo.netlify.app/',
   linkPainel: 'https://leandroinfo.netlify.app/#painel',
   formAvisoEmail: 'aviso-chamado',
-  versao: '1.5'
+  versao: '1.6'
 };
 const SLA_TABELA = {
   normal:  { resposta: 120, deslocamento: 240, chegada: 480, conclusao: 1440, pdf: 60 },
@@ -292,6 +292,76 @@ function classificarChamado(dados) {
   return 'geral';
 }
 
+
+/* ---- voz da Lia: texto limpo para falar e entender respostas faladas ---- */
+function textoParaFala(texto) {
+  return String(texto || '')
+    .replace(/https?:\/\/\S+/g, 'o link na tela')
+    .replace(/[#*_`>]/g, ' ')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, ' ')
+    .replace(/\bOS\b/g, 'ordem de serviço')
+    .replace(/\bSLA\b/g, 'prazo de atendimento')
+    .replace(/\s+/g, ' ').trim().slice(0, 700);
+}
+function normalizarFala(texto) {
+  return String(texto || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function interpretarFalaOpcao(texto, opcoes) {
+  const fala = normalizarFala(texto);
+  if (!fala || !opcoes) return null;
+  const sinonimos = {
+    casa: ['casa', 'minha casa', 'residencia', 'apartamento'],
+    empresa: ['empresa', 'escritorio', 'loja', 'comercio', 'corporativo'],
+    normal: ['normal', 'pode esperar', 'sem pressa', 'tranquilo'],
+    urgente: ['urgente', 'urgencia', 'rapido'],
+    parou: ['parou tudo', 'parou', 'tudo parado', 'emergencia', 'nao funciona nada']
+  };
+  for (const [valor, rotulo] of opcoes) {
+    const candidatos = [valor, rotulo].concat(sinonimos[valor] || []);
+    if (candidatos.some(c => { const n = normalizarFala(c); return n && (fala === n || fala.includes(n)); })) return valor;
+  }
+  return null;
+}
+function escolherVozFeminina(vozes) {
+  const lista = (vozes || []).filter(v => /^pt([-_]|$)/i.test(v.lang || ''));
+  if (!lista.length) return null;
+  const femininas = /female|feminina|maria|francisca|luciana|camila|vitoria|vitória|fernanda|julia|júlia|leticia|letícia|raquel|ana/i;
+  const masculinas = /male|masculina|daniel|felipe|ricardo|antonio|antônio|joao|joão|carlos/i;
+  return lista.find(v => /^pt[-_]BR/i.test(v.lang || '') && femininas.test(v.name || '')) ||
+    lista.find(v => femininas.test(v.name || '')) ||
+    lista.find(v => /^pt[-_]BR/i.test(v.lang || '') && !masculinas.test(v.name || '')) ||
+    lista.find(v => !masculinas.test(v.name || '')) || lista[0];
+}
+
+/* ---- triagem da Lia no site: mesma conversa do APK ---- */
+const TRIAGEM_LIA = [
+  { id: 'local', pergunta: 'É para sua casa ou para uma empresa?', opcoes: [['casa', '🏠 Minha casa'], ['empresa', '🏢 Empresa']] },
+  { id: 'equipamento', pergunta: 'O que está com problema? Pode falar do seu jeito, por exemplo: notebook, computador da recepção ou Wi-Fi.', livre: true },
+  { id: 'problema', pergunta: 'Me conta o que aconteceu. Quanto mais detalhe, mais rápido o técnico já chega sabendo o que fazer.', livre: true },
+  { id: 'urgencia', pergunta: 'E a urgência, como está aí?', opcoes: [['normal', '🟢 Normal, pode esperar'], ['urgente', '🟡 Urgente'], ['parou', '🔴 Parou tudo!']] },
+  { id: 'nome', pergunta: 'Como posso te chamar?', livre: true },
+  { id: 'whatsapp', pergunta: 'Qual o seu WhatsApp com DDD? É para ele que vai o link para acompanhar o técnico.', livre: true, teclado: 'tel' },
+  { id: 'endereco', pergunta: 'Qual o endereço do atendimento? Rua, número e bairro.', livre: true },
+  { id: 'cidade', pergunta: 'E a cidade?', livre: true, padrao: 'Rio de Janeiro / RJ' }
+];
+function validarRespostaTriagemLia(id, valor) {
+  const v = String(valor || '').trim();
+  if (id === 'local') return ['casa', 'empresa'].includes(v) ? null : 'Toque ou fale casa ou empresa para eu continuar.';
+  if (id === 'urgencia') return ['normal', 'urgente', 'parou'].includes(v) ? null : 'Escolha a urgência para eu calcular os prazos.';
+  if (id === 'whatsapp') return soDigitos(v).length >= 10 ? null : 'Confere o WhatsApp com DDD? Por exemplo: (21) 99999-9999.';
+  if (id === 'problema') return v.length >= 8 ? null : 'Me conta um pouquinho mais do problema, por favor.';
+  if (id === 'nome') return v.length >= 2 ? null : 'Como posso te chamar?';
+  if (id === 'endereco') return v.length >= 6 ? null : 'Preciso da rua, número e bairro para o técnico chegar.';
+  return v ? null : 'Pode responder para eu continuar.';
+}
+function dadosChamadoDaTriagemLia(r) {
+  return { nome: r.nome || '', whatsapp: r.whatsapp || '', endereco: r.endereco || '',
+    cidade: r.cidade || '', equipamento: r.equipamento || '', problema: r.problema || '',
+    urgencia: r.urgencia || 'normal', tipo: r.local === 'empresa' ? 'empresa' : 'presencial',
+    origem: 'site-lia' };
+}
+
 /* ---------- avisos de abertura (e-mail, WhatsApp e Telegram) ---------- */
 function rotuloOS(chamado) {
   return chamado && chamado.osNumero ? String(chamado.osNumero) : 'A confirmar no painel';
@@ -416,6 +486,8 @@ if (typeof module !== 'undefined' && module.exports) {
     decidirLocalizacao, chamadoEmDeslocamento, deveEnviarLocalizacao,
     EMPRESA_CODIGO_HASH, PRESENCA_VALIDADE_MS, PRAZO_ACEITE_MS, tecnicoOnline, tempoLivreMs,
     ordenarTecnicos, escolherTecnico, motivoDirecionamento, classificarChamado,
+    TRIAGEM_LIA, validarRespostaTriagemLia, dadosChamadoDaTriagemLia,
+    textoParaFala, normalizarFala, interpretarFalaOpcao, escolherVozFeminina,
     payloadAvisoTelegram: payloadAvisoAutomatico, resumirTexto };
 }
 
@@ -972,7 +1044,8 @@ function vistaInicio() {
     '<p>Abra seu chamado, receba o número da OS e acompanhe cada etapa com SLA automático. ' +
     'Quando o técnico sair para o seu atendimento, você recebe um link e vê o deslocamento no mapa até ele chegar. ' +
     'Ao finalizar, a localização some e você recebe o PDF completo do atendimento.</p>' +
-    '<div class="hero-acoes"><a class="btn btn-primario btn-grande" href="#chamado">📩 Abrir chamado agora</a>' +
+    '<div class="hero-acoes"><a class="btn btn-primario btn-grande" href="#lia">🎙️ Falar com a Lia</a>' +
+    '<a class="btn btn-linha btn-grande" href="#chamado">📩 Abrir chamado agora</a>' +
     '<a class="btn btn-zap btn-grande" target="_blank" rel="noopener" href="https://wa.me/' + APP.whatsapp + '">💬 WhatsApp ' + APP.whatsappTexto + '</a></div>' +
   '</div><div class="hero-logo"><img src="logo.png" alt="Leandro Informática e Consultoria">' +
     '<p>Notebook e microcomputador · Windows e Linux · produtos e serviços</p></div></div></section>' +
@@ -1156,6 +1229,497 @@ function htmlLinhaTempo(chamado) {
       '<small>' + (quando ? fmtDataHora(quando) : (i === atualIdx ? 'Etapa atual' : 'Aguardando')) + '</small></div></li>';
   });
   return html + '</ul>';
+}
+
+/* ---- Lia no site (v1.6): chat falado igual ao APK ----
+   A voz só começa depois que o cliente toca para iniciar/ativar o som
+   (exigência dos navegadores). Microfone só pede permissão ao tocar.
+   Sem TTS/reconhecimento, a conversa escrita continua normalmente. */
+let liaSite = null;
+function novoEstadoLiaSite() {
+  return { iniciada: false, passo: -1, respostas: {}, destino: null, chamado: null,
+    vozLigada: LS.get('liaVozLigada', true) !== false, somAtivado: false,
+    ouvindo: false, reconhecimento: null, roteando: false, avisouDeslocamento: false,
+    avisouFinalizado: false, assinaturaCodigo: '' };
+}
+function pararVozLiaSite() {
+  try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch {}
+  try { if (liaSite && liaSite.reconhecimento) liaSite.reconhecimento.stop(); } catch {}
+  if (liaSite) liaSite.ouvindo = false;
+}
+function atualizarControlesVozLia() {
+  if (!liaSite) return;
+  const btn = $('#btn-voz-lia');
+  if (btn) {
+    btn.textContent = liaSite.vozLigada ? '🔊 Voz da Lia ligada' : '🔇 Voz da Lia desligada';
+    btn.setAttribute('aria-pressed', liaSite.vozLigada ? 'true' : 'false');
+  }
+  const mic = $('#btn-mic-lia');
+  if (mic) {
+    mic.classList.toggle('ouvindo', liaSite.ouvindo);
+    mic.textContent = liaSite.ouvindo ? '⏹️' : '🎤';
+    mic.setAttribute('aria-label', liaSite.ouvindo ? 'Parar de ouvir' : 'Responder falando');
+  }
+}
+function statusVozLia(texto) {
+  const el = $('#lia-voz-status');
+  if (el) el.textContent = texto;
+}
+function falarLiaSite(texto) {
+  if (!liaSite || !liaSite.vozLigada || !liaSite.somAtivado) return;
+  const limpo = textoParaFala(texto);
+  if (!limpo) return;
+  try {
+    if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
+      statusVozLia('Voz indisponível neste navegador; a conversa escrita continua.');
+      return;
+    }
+    const fala = new SpeechSynthesisUtterance(limpo);
+    fala.lang = 'pt-BR'; fala.rate = 0.96; fala.pitch = 1.05;
+    const voz = escolherVozFeminina(speechSynthesis.getVoices ? speechSynthesis.getVoices() : []);
+    if (voz) fala.voice = voz;
+    speechSynthesis.speak(fala);
+  } catch { statusVozLia('Não consegui falar agora; a conversa escrita continua.'); }
+}
+function rolarLiaSite() {
+  const el = $('#lia-fim');
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'end' });
+}
+function bolhaLiaSite(quem, texto) {
+  const chat = $('#lia-chat');
+  if (!chat) return null;
+  const d = document.createElement('div');
+  d.className = 'lia-bolha ' + (quem === 'lia' ? 'lia' : 'eu');
+  d.innerHTML = (quem === 'lia' ? '<span class="quem">Lia</span>' : '') + esc(texto);
+  chat.appendChild(d); rolarLiaSite();
+  return d;
+}
+function liaSiteDiz(texto, opcoes) {
+  return new Promise(resolve => {
+    const chat = $('#lia-chat');
+    if (!chat) { resolve(); return; }
+    const dig = document.createElement('div');
+    dig.className = 'lia-digitando'; dig.innerHTML = '<i></i><i></i><i></i>';
+    chat.appendChild(dig); rolarLiaSite();
+    setTimeout(() => {
+      dig.remove(); bolhaLiaSite('lia', texto); falarLiaSite(texto);
+      if (opcoes) mostrarRapidasLiaSite(opcoes);
+      resolve();
+    }, 550 + Math.min(850, texto.length * 8));
+  });
+}
+function mostrarRapidasLiaSite(opcoes) {
+  const caixa = $('#lia-rapidas');
+  if (!caixa) return;
+  caixa.innerHTML = '';
+  opcoes.forEach(([valor, rotulo]) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = rotulo;
+    b.onclick = () => { caixa.innerHTML = ''; responderLiaSite(valor, rotulo); };
+    caixa.appendChild(b);
+  });
+  rolarLiaSite();
+}
+function mostrarEntradaLiaSite(mostrar, teclado) {
+  const barra = $('#lia-barra');
+  if (barra) barra.classList.toggle('ativa', !!mostrar);
+  const entrada = $('#lia-entrada');
+  if (entrada) {
+    entrada.type = teclado === 'tel' ? 'tel' : 'text';
+    entrada.inputMode = teclado === 'tel' ? 'tel' : 'text';
+    if (mostrar) setTimeout(() => entrada.focus(), 80);
+  }
+}
+function vistaLia() {
+  marcarMenu('lia');
+  liaSite = novoEstadoLiaSite();
+  assinarPresencaERoteamento();
+  appEl().innerHTML =
+  '<div class="pagina-titulo"><span class="selo" style="background:#e7f7ee;color:#14532d;border-color:#bfe6cf">🎙️ Atendimento por voz</span>' +
+  '<h1>Fale com a Lia</h1><p>Ela conversa com você, abre o chamado, direciona para o técnico online há mais tempo e entrega o link para acompanhar no mapa.</p></div>' +
+  '<div class="wrap"><div class="lia-shell">' +
+    '<div class="lia-topo"><div class="lia-avatar" aria-hidden="true">💬</div><div>' +
+      '<h2>Lia · Atendimento</h2><p>Leandro Consultoria Digital 360 · assistente virtual</p></div>' +
+      '<img src="logo.png" alt="Leandro Informática e Consultoria"></div>' +
+    '<div class="lia-controles">' +
+      '<button class="btn btn-primario btn-grande" id="btn-iniciar-lia-voz" type="button">▶️ Começar atendimento com voz</button>' +
+      '<button class="btn btn-linha" id="btn-iniciar-lia-texto" type="button">Começar só por texto</button>' +
+      '<button class="btn btn-linha" id="btn-voz-lia" type="button" aria-pressed="true">🔊 Voz da Lia ligada</button>' +
+      '<span class="lia-status-voz" id="lia-voz-status">Toque para começar: a Lia fala as respostas e você pode responder pelo microfone ou digitando.</span>' +
+    '</div>' +
+    '<div id="lia-chat" class="lia-chat" aria-live="polite"></div>' +
+    '<div id="lia-rapidas" class="lia-rapidas"></div>' +
+    '<div id="lia-extra"></div><div id="lia-fim"></div>' +
+    '<div class="lia-barra" id="lia-barra">' +
+      '<button class="mic" id="btn-mic-lia" type="button" aria-label="Responder falando">🎤</button>' +
+      '<input id="lia-entrada" autocomplete="off" placeholder="Digite ou toque no microfone…">' +
+      '<button id="btn-enviar-lia" type="button" aria-label="Enviar">➤</button>' +
+    '</div>' +
+    '<p class="lia-status-voz">🔒 Não informe senha de computador, banco ou e-mail. A localização do técnico só aparece durante o deslocamento do seu chamado.</p>' +
+  '</div></div>';
+  atualizarControlesVozLia();
+  bolhaLiaSite('lia', 'Oi! Eu sou a Lia, do atendimento da Leandro Consultoria. 😊 Toque em “Começar atendimento com voz” que eu falo com você e abro seu chamado.');
+  $('#btn-iniciar-lia-voz').onclick = () => iniciarLiaSite(true);
+  $('#btn-iniciar-lia-texto').onclick = () => iniciarLiaSite(false);
+  $('#btn-voz-lia').onclick = () => {
+    liaSite.vozLigada = !liaSite.vozLigada;
+    LS.set('liaVozLigada', liaSite.vozLigada);
+    if (liaSite.vozLigada) {
+      liaSite.somAtivado = true;
+      atualizarControlesVozLia();
+      statusVozLia('🔊 Voz ligada.');
+      falarLiaSite('Voz ligada. Pode falar comigo pelo microfone ou digitar.');
+    } else {
+      pararVozLiaSite(); atualizarControlesVozLia();
+      statusVozLia('🔇 Voz desligada. A conversa continua por texto.');
+    }
+  };
+  $('#btn-mic-lia').onclick = ouvirClienteLiaSite;
+  $('#btn-enviar-lia').onclick = () => {
+    const v = $('#lia-entrada').value.trim();
+    if (v) responderLiaSite(v);
+  };
+  $('#lia-entrada').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      const v = $('#lia-entrada').value.trim();
+      if (v) responderLiaSite(v);
+    }
+  });
+  if (window.speechSynthesis && speechSynthesis.onvoiceschanged !== undefined)
+    speechSynthesis.onvoiceschanged = () => {};
+}
+async function iniciarLiaSite(comVoz) {
+  if (!liaSite || liaSite.iniciada) return;
+  liaSite.iniciada = true;
+  liaSite.somAtivado = !!comVoz;
+  if (comVoz) { liaSite.vozLigada = true; LS.set('liaVozLigada', true); }
+  atualizarControlesVozLia();
+  const b1 = $('#btn-iniciar-lia-voz'), b2 = $('#btn-iniciar-lia-texto');
+  if (b1) b1.disabled = true;
+  if (b2) b2.disabled = true;
+  statusVozLia(comVoz ? '🔊 Voz ativada. Toque no microfone para responder falando.' :
+    'Conversa por texto. Você pode ligar a voz quando quiser.');
+  const salvo = LS.get('cliente', {});
+  liaSite.respostas = { nome: salvo.nome || '', whatsapp: salvo.whatsapp || '',
+    endereco: salvo.endereco || '', cidade: salvo.cidade || '' };
+  await liaSiteDiz('Perfeito! Me conta o que aconteceu que eu já abro seu chamado e direciono para o técnico certo.');
+  liaSite.passo = 0;
+  perguntarLiaSite();
+}
+async function perguntarLiaSite() {
+  const passo = TRIAGEM_LIA[liaSite.passo];
+  if (!passo) return mostrarResumoLiaSite();
+  let pergunta = passo.pergunta;
+  if (passo.id === 'nome' && liaSite.respostas.nome)
+    pergunta = 'Posso te chamar de ' + liaSite.respostas.nome.split(' ')[0] + ' mesmo? Se for outro nome, é só falar ou digitar.';
+  await liaSiteDiz(pergunta, passo.opcoes);
+  mostrarEntradaLiaSite(!passo.opcoes, passo.teclado);
+  const entrada = $('#lia-entrada');
+  if (entrada) entrada.value = (passo.livre && liaSite.respostas[passo.id]) || passo.padrao || '';
+}
+async function responderLiaSite(valor, rotulo) {
+  const passo = TRIAGEM_LIA[liaSite.passo];
+  if (!passo) return;
+  bolhaLiaSite('eu', rotulo || valor);
+  mostrarEntradaLiaSite(false);
+  const erro = validarRespostaTriagemLia(passo.id, valor);
+  if (erro) {
+    await liaSiteDiz(erro, passo.opcoes);
+    mostrarEntradaLiaSite(!passo.opcoes, passo.teclado);
+    return;
+  }
+  liaSite.respostas[passo.id] = String(valor).trim();
+  const reacoes = { local: 'Perfeito, anotei.', equipamento: 'Entendi. E me conta melhor:',
+    problema: 'Poxa, sinto muito pelo transtorno. Já vou cuidar disso.',
+    urgencia: 'Certo, já calculo os prazos de atendimento por essa urgência.',
+    nome: 'Prazer!', whatsapp: 'Anotado. É nele que você acompanha o técnico.',
+    endereco: 'Ótimo, endereço anotado.', cidade: 'Fechou! Deixa eu conferir tudo com você.' };
+  liaSite.passo++;
+  if (liaSite.passo < TRIAGEM_LIA.length) await liaSiteDiz(reacoes[passo.id] || 'Anotado!');
+  perguntarLiaSite();
+}
+function definirOuvindoLiaSite(ouvindo) {
+  if (!liaSite) return;
+  liaSite.ouvindo = !!ouvindo;
+  atualizarControlesVozLia();
+  if (liaSite.ouvindo) statusVozLia('🎤 Ouvindo… pode falar.');
+}
+function usarFalaLiaSite(texto, final) {
+  const limpo = String(texto || '').trim();
+  if (!limpo || !liaSite) return;
+  const passo = TRIAGEM_LIA[liaSite.passo];
+  if (passo && passo.opcoes) {
+    const valor = interpretarFalaOpcao(limpo, passo.opcoes);
+    if (final && valor) {
+      definirOuvindoLiaSite(false);
+      const caixa = $('#lia-rapidas'); if (caixa) caixa.innerHTML = '';
+      responderLiaSite(valor, limpo);
+    } else if (final) {
+      definirOuvindoLiaSite(false);
+      statusVozLia('Não entendi a opção. Toque em um botão ou fale de novo.');
+      toast('Não entendi a opção. Toque em um botão ou fale de novo.');
+    }
+    return;
+  }
+  const entrada = $('#lia-entrada');
+  if (entrada) entrada.value = limpo;
+  if (final) {
+    definirOuvindoLiaSite(false);
+    if (passo && passo.livre) responderLiaSite(limpo);
+  }
+}
+function ouvirClienteLiaSite() {
+  if (!liaSite) return;
+  if (!liaSite.iniciada) { iniciarLiaSite(true).then(() => ouvirClienteLiaSite()); return; }
+  try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch {}
+  if (liaSite.ouvindo) {
+    try { if (liaSite.reconhecimento) liaSite.reconhecimento.stop(); } catch {}
+    definirOuvindoLiaSite(false);
+    return;
+  }
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Rec) {
+    statusVozLia('Microfone indisponível neste navegador; pode digitar normalmente.');
+    toast('Microfone indisponível; pode digitar.');
+    return;
+  }
+  try {
+    const rec = new Rec();
+    liaSite.reconhecimento = rec;
+    rec.lang = 'pt-BR'; rec.interimResults = true; rec.maxAlternatives = 1;
+    rec.onresult = ev => {
+      let parcial = '', final = '';
+      for (const r of ev.results) {
+        if (r.isFinal) final += r[0].transcript; else parcial += r[0].transcript;
+      }
+      if (final) usarFalaLiaSite(final, true);
+      else if (parcial) usarFalaLiaSite(parcial, false);
+    };
+    rec.onerror = ev => {
+      definirOuvindoLiaSite(false);
+      statusVozLia(ev && ev.error === 'not-allowed'
+        ? 'Microfone não permitido. Você pode digitar normalmente.'
+        : 'Não consegui ouvir agora. Toque no microfone para tentar de novo ou digite.');
+    };
+    rec.onend = () => { if (liaSite && liaSite.ouvindo) definirOuvindoLiaSite(false); };
+    definirOuvindoLiaSite(true);
+    rec.start();
+  } catch {
+    definirOuvindoLiaSite(false);
+    statusVozLia('Microfone indisponível agora; pode digitar.');
+  }
+}
+function linhaResumoLiaSite(rotulo, valor) {
+  return '<div class="lia-resumo-linha"><span>' + esc(rotulo) + '</span><b>' + esc(valor || '—') + '</b></div>';
+}
+async function mostrarResumoLiaSite() {
+  mostrarEntradaLiaSite(false);
+  const r = liaSite.respostas;
+  await liaSiteDiz('Confere comigo se está tudo certinho? Se estiver, eu abro o chamado agora e já direciono para o técnico online há mais tempo.');
+  const extra = $('#lia-extra');
+  if (!extra) return;
+  extra.innerHTML =
+  '<div class="cartao"><h3>Resumo do seu chamado</h3>' +
+    linhaResumoLiaSite('Atendimento', r.local === 'empresa' ? 'Empresa' : 'Casa') +
+    linhaResumoLiaSite('Equipamento', r.equipamento) +
+    linhaResumoLiaSite('Problema', r.problema) +
+    linhaResumoLiaSite('Urgência', URGENCIAS[r.urgencia]) +
+    linhaResumoLiaSite('Nome', r.nome) +
+    linhaResumoLiaSite('WhatsApp', fmtFone(r.whatsapp)) +
+    linhaResumoLiaSite('Endereço', r.endereco + ' - ' + r.cidade) +
+    '<div class="campo" style="margin-top:14px"><label>Foto do problema (opcional)</label>' +
+      '<input type="file" id="foto-lia-site" accept="image/*"><small>Ajuda o técnico a já chegar preparado.</small></div>' +
+    '<div class="acoes"><button class="btn btn-linha" id="btn-local-lia-site" type="button">📍 Compartilhar minha localização</button></div>' +
+    '<p id="local-lia-site-txt" style="color:var(--mut)">A localização é opcional e só ajuda a escolher o técnico mais perto e mostrar a chegada no mapa.</p>' +
+    '<button class="btn btn-primario btn-grande" id="btn-confirmar-lia-site" type="button">✅ Está certo, abrir meu chamado</button>' +
+    '<button class="btn btn-linha btn-grande" id="btn-recomecar-lia-site" type="button">Corrigir alguma coisa</button></div>';
+  rolarLiaSite();
+  $('#btn-recomecar-lia-site').onclick = () => {
+    liaSite.passo = 0; extra.innerHTML = ''; perguntarLiaSite();
+  };
+  $('#btn-local-lia-site').onclick = () => {
+    if (!navigator.geolocation) { toast('Localização indisponível neste aparelho.'); return; }
+    $('#local-lia-site-txt').textContent = 'Procurando sua localização…';
+    navigator.geolocation.getCurrentPosition(pos => {
+      liaSite.destino = { lat: pos.coords.latitude, lng: pos.coords.longitude,
+        rotulo: 'Localização compartilhada pelo cliente' };
+      $('#local-lia-site-txt').textContent = '📍 Localização compartilhada. Obrigada!';
+    }, () => {
+      $('#local-lia-site-txt').textContent = 'Não consegui pegar a localização. Sem problema: uso o endereço que você passou.';
+    }, { enableHighAccuracy: true, timeout: 15000 });
+  };
+  $('#btn-confirmar-lia-site').onclick = abrirChamadoLiaSite;
+}
+async function enviarAtribuicaoLiaSite(chamado, tecnico) {
+  mqtt.publicar(await topicoTecnico(tecnico.id), await cifrar({ tipo: 'atribuicao', em: agora(), chamado,
+    prazoAceite: chamado.direcionamento.prazoAceite, motivo: chamado.direcionamento.motivo }, SENHA_CANAL), { qos: 1 });
+}
+async function abrirChamadoLiaSite() {
+  const btn = $('#btn-confirmar-lia-site');
+  if (btn) { btn.disabled = true; btn.textContent = 'Abrindo seu chamado…'; }
+  try {
+    const chamado = novoChamado(dadosChamadoDaTriagemLia(liaSite.respostas));
+    chamado.destino = liaSite.destino;
+    if (!chamado.destino) {
+      try { chamado.destino = await geocodificar(chamado.endereco + ', ' + chamado.cidade); } catch {}
+    }
+    const foto = await lerFotoArquivo($('#foto-lia-site'));
+    if (foto) chamado.fotos.abertura = foto;
+    liaSite.chamado = chamado;
+    LS.set('cliente', { nome: chamado.nome, whatsapp: chamado.whatsapp,
+      endereco: chamado.endereco, cidade: chamado.cidade });
+    const meus = LS.get('meusChamados', []);
+    meus.unshift({ codigo: chamado.codigo, token: chamado.token, abertura: chamado.abertura });
+    LS.set('meusChamados', meus.slice(0, 20));
+    await new Promise(r => setTimeout(r, 2500));
+    const tecnico = escolherTecnico(listaTecnicos(), chamado);
+    chamado.direcionamento = { estado: tecnico ? 'aguardando-aceite' : 'fila',
+      tecnicoId: tecnico ? tecnico.id : null, tecnicoNome: tecnico ? tecnico.nome : '',
+      motivo: motivoDirecionamento(tecnico, chamado), atribuidoEm: agora(),
+      prazoAceite: tecnico ? agora() + PRAZO_ACEITE_MS : null,
+      categoria: classificarChamado(chamado),
+      tentativas: tecnico ? [{ tecnicoId: tecnico.id, tecnicoNome: tecnico.nome, em: agora(), resultado: 'aguardando' }] : [] };
+    chamado.tecnicoNome = tecnico ? tecnico.nome : '';
+    mqtt.publicar(await topicoCaixa(), await cifrar({ tipo: 'novo-chamado', em: agora(), chamado }, SENHA_CANAL), { qos: 1 });
+    await publicarEstado(chamado);
+    if (tecnico) await enviarAtribuicaoLiaSite(chamado, tecnico);
+    const link = linkCliente(chamado);
+    void avisarChamadoPorEmail(chamado, link);
+    void avisarChamadoAutomatico(chamado);
+    acompanharChamadoLiaSite(chamado);
+    await liaSiteDiz(tecnico
+      ? 'Pronto, ' + chamado.nome.split(' ')[0] + '! Seu chamado foi aberto e eu já direcionei para o técnico ' + tecnico.nome + ', que está online há mais tempo. Ele tem até 2 minutos para aceitar; se não responder, eu passo para o próximo automaticamente.'
+      : 'Pronto, ' + chamado.nome.split(' ')[0] + '! Seu chamado foi aberto. Neste momento nenhum técnico está online no aplicativo, então ele ficou na fila e eu já avisei o Leandro por e-mail, Telegram e WhatsApp. Assim que um técnico ficar online, eu direciono na hora.');
+    desenharStatusLiaSite();
+    aCada(10000, vigiarDirecionamentoLiaSite);
+  } catch (e) {
+    console.error(e);
+    if (btn) { btn.disabled = false; btn.textContent = '✅ Está certo, abrir meu chamado'; }
+    toast('Não consegui abrir agora. Confira a internet e tente de novo.');
+  }
+}
+function desenharStatusLiaSite() {
+  const chamado = liaSite && liaSite.chamado;
+  const extra = $('#lia-extra');
+  if (!chamado || !extra) return;
+  const d = chamado.direcionamento || {};
+  const estados = { fila: '📥 Na fila — aguardando um técnico ficar online',
+    'aguardando-aceite': '⏳ Aguardando o aceite de ' + (d.tecnicoNome || 'técnico'),
+    aceito: '✅ Aceito por ' + (chamado.tecnicoNome || d.tecnicoNome || 'técnico') };
+  const link = linkCliente(chamado);
+  extra.innerHTML =
+  '<div class="cartao"><h3>Seu chamado</h3><div class="codigo-grande">' + esc(chamado.codigo) + '</div>' +
+  '<p style="text-align:center"><span class="status st-' + chamado.status + '">' + esc(STATUS[chamado.status] || chamado.status) + '</span></p>' +
+  linhaResumoLiaSite('OS', chamado.osNumero || 'A confirmar no painel') +
+  linhaResumoLiaSite('Direcionamento', estados[d.estado] || 'Em andamento') +
+  (chamado.tecnicoNome ? linhaResumoLiaSite('Técnico', chamado.tecnicoNome) : '') +
+  linhaResumoLiaSite('Urgência', URGENCIAS[chamado.urgencia]) +
+  linhaResumoLiaSite('Primeira resposta até', textoPrazoSLA(chamado, 'resposta')) +
+  linhaResumoLiaSite('Chegada até', textoPrazoSLA(chamado, 'chegada')) +
+  '<div class="link-copiar"><input readonly value="' + esc(link) + '">' +
+  '<button type="button" class="btn btn-escuro" id="btn-copiar-lia-site">Copiar link</button></div>' +
+  '<a class="btn btn-primario btn-grande" href="#acompanhar?c=' + encodeURIComponent(chamado.codigo) +
+    '&k=' + encodeURIComponent(chamado.token) + '">📍 Acompanhar meu chamado no mapa</a>' +
+  '<a class="btn btn-zap btn-grande" target="_blank" rel="noopener" href="' + esc(linkAvisoWhatsApp(chamado)) + '">💬 Avisar o Leandro no WhatsApp</a>' +
+  htmlSLA(chamado) + '</div>';
+  const copiarBtn = $('#btn-copiar-lia-site');
+  if (copiarBtn) copiarBtn.onclick = () => copiar(link);
+  rolarLiaSite();
+}
+async function acompanharChamadoLiaSite(chamado) {
+  if (liaSite.assinaturaCodigo === chamado.codigo) return;
+  liaSite.assinaturaCodigo = chamado.codigo;
+  mqtt.assinar(await topicoChamado(chamado.codigo, chamado.token), async payload => {
+    try {
+      const msg = await decifrar(payload, chamado.token);
+      if (!liaSite || !liaSite.chamado || liaSite.chamado.codigo !== chamado.codigo) return;
+      if (msg.tipo === 'estado' && msg.chamado &&
+          (msg.chamado.atualizadoEm || 0) >= (liaSite.chamado.atualizadoEm || 0)) {
+        const dir = liaSite.chamado.direcionamento;
+        liaSite.chamado = { ...msg.chamado, token: chamado.token,
+          direcionamento: dir && dir.estado === 'aceito' ? dir : (msg.chamado.direcionamento || dir) };
+        if (dir && dir.tecnicoNome && !liaSite.chamado.tecnicoNome)
+          liaSite.chamado.tecnicoNome = dir.tecnicoNome;
+        desenharStatusLiaSite();
+        if (liaSite.chamado.status === 'deslocamento' && !liaSite.avisouDeslocamento) {
+          liaSite.avisouDeslocamento = true;
+          liaSiteDiz('O técnico saiu para o seu atendimento. Toque em acompanhar para ver o deslocamento no mapa.');
+        }
+        if (liaSite.chamado.status === 'finalizado' && !liaSite.avisouFinalizado) {
+          liaSite.avisouFinalizado = true;
+          liaSiteDiz('Atendimento finalizado. Obrigada pela confiança! O PDF da ordem de serviço fica no link de acompanhamento.');
+        }
+      }
+    } catch {}
+  });
+  mqtt.assinar(await topicoRoteamento(), async payload => {
+    try {
+      const msg = await decifrar(payload, SENHA_CANAL);
+      if (normalizarCodigo(msg.codigo || '') !== normalizarCodigo(chamado.codigo)) return;
+      if (msg.tipo === 'resposta-atribuicao') await tratarRespostaTecnicoLiaSite(msg);
+    } catch {}
+  });
+}
+async function tratarRespostaTecnicoLiaSite(msg) {
+  const chamado = liaSite && liaSite.chamado;
+  if (!chamado || liaSite.roteando) return;
+  const d = chamado.direcionamento;
+  if (!d || d.estado !== 'aguardando-aceite' || d.tecnicoId !== msg.tecnicoId) return;
+  if (msg.aceito) {
+    d.estado = 'aceito';
+    chamado.tecnicoNome = msg.tecnicoNome || d.tecnicoNome;
+    d.tentativas.forEach(t => { if (t.tecnicoId === msg.tecnicoId) t.resultado = 'aceitou'; });
+    await publicarDirecionamento(chamado, (msg.tecnicoNome || 'Técnico') + ' aceitou o chamado.');
+    await liaSiteDiz('Boa notícia! O técnico ' + chamado.tecnicoNome + ' aceitou seu chamado. Quando ele sair para o seu endereço, o mapa aparece no link de acompanhamento.');
+    desenharStatusLiaSite();
+    return;
+  }
+  d.tentativas.forEach(t => { if (t.tecnicoId === msg.tecnicoId) t.resultado = 'recusou'; });
+  await redirecionarLiaSite('O técnico anterior não pôde pegar agora, então já passei para o próximo da fila.');
+}
+async function redirecionarLiaSite(aviso) {
+  const chamado = liaSite && liaSite.chamado;
+  if (!chamado || liaSite.roteando) return;
+  liaSite.roteando = true;
+  try {
+    const d = chamado.direcionamento;
+    const excluir = (d.tentativas || []).filter(t => t.resultado !== 'aguardando').map(t => t.tecnicoId);
+    const proximo = escolherTecnico(listaTecnicos(), chamado, agora(), excluir);
+    if (proximo) {
+      d.tentativas.push({ tecnicoId: proximo.id, tecnicoNome: proximo.nome, em: agora(), resultado: 'aguardando' });
+      chamado.direcionamento = { ...d, estado: 'aguardando-aceite', tecnicoId: proximo.id,
+        tecnicoNome: proximo.nome, motivo: motivoDirecionamento(proximo, chamado),
+        atribuidoEm: agora(), prazoAceite: agora() + PRAZO_ACEITE_MS };
+      chamado.tecnicoNome = proximo.nome;
+      await enviarAtribuicaoLiaSite(chamado, proximo);
+      await publicarDirecionamento(chamado, 'Redirecionado para ' + proximo.nome + '. ' + chamado.direcionamento.motivo);
+      await liaSiteDiz(aviso + ' Agora é com o técnico ' + proximo.nome + '.');
+    } else {
+      chamado.direcionamento = { ...d, estado: 'fila', tecnicoId: null, tecnicoNome: '',
+        atribuidoEm: agora(), prazoAceite: null,
+        motivo: 'Nenhum técnico online no momento; chamado na fila.' };
+      chamado.tecnicoNome = '';
+      await publicarDirecionamento(chamado, 'Chamado na fila aguardando técnico online.');
+      await liaSiteDiz('Neste momento não há outro técnico online. Seu chamado ficou na fila, o Leandro já foi avisado e, assim que alguém ficar online, eu direciono automaticamente.');
+    }
+    desenharStatusLiaSite();
+  } finally { liaSite.roteando = false; }
+}
+async function vigiarDirecionamentoLiaSite() {
+  const chamado = liaSite && liaSite.chamado;
+  if (!chamado) return;
+  const d = chamado.direcionamento;
+  if (!d) return;
+  if (d.estado === 'aguardando-aceite' && d.prazoAceite && agora() > d.prazoAceite) {
+    d.tentativas.forEach(t => {
+      if (t.tecnicoId === d.tecnicoId && t.resultado === 'aguardando') t.resultado = 'sem-resposta';
+    });
+    await redirecionarLiaSite('O técnico anterior não respondeu em 2 minutos.');
+  } else if (d.estado === 'fila') {
+    const excluir = (d.tentativas || []).filter(t => t.resultado !== 'aguardando').map(t => t.tecnicoId);
+    if (escolherTecnico(listaTecnicos(), chamado, agora(), excluir))
+      await redirecionarLiaSite('Um técnico ficou online!');
+  }
 }
 
 function vistaConsultar() {
@@ -1989,12 +2553,14 @@ function osItem(rotulo, valor) {
 /* ---- rotas ---- */
 function rotear() {
   limparTemporizadores();
+  if (!location.hash.startsWith('#lia')) pararVozLiaSite();
   if (!location.hash.startsWith('#chamado-tecnico')) { /* GPS continua só no detalhe em deslocamento */ }
   const hash = location.hash.replace(/^#/, '') || 'inicio';
   const [rota, query] = hash.split('?');
   const params = new URLSearchParams(query || '');
   window.scrollTo(0, 0);
   if (rota === 'inicio' || rota === 'servicos') { vistaInicio(); if (rota === 'servicos') setTimeout(() => { const el = $('#servicos'); if (el) el.scrollIntoView(); }, 50); }
+  else if (rota === 'lia') vistaLia();
   else if (rota === 'chamado') vistaChamado();
   else if (rota === 'consultar') vistaConsultar();
   else if (rota === 'acompanhar') vistaAcompanhar(params);

@@ -1,6 +1,6 @@
 LEANDRO CONSULTORIA DIGITAL 360 — Leandro Informática & Consultoria
 Página profissional + chamado + OS + SLA automático + mapa de deslocamento + PDF
-Versão 1.5 · sem custo
+Versão 1.6 · sem custo
 Endereço oficial curto: https://leandroinfo.netlify.app/
 Painel do técnico: https://leandroinfo.netlify.app/#painel
 
@@ -61,7 +61,16 @@ O QUE TEM
   O cliente também baixa o PDF pelo link de acompanhamento e pode avaliar.
 
 
-- Robô de atendimento Lia (APK Android, v1.5 do painel): o cliente conversa
+- Lia falada no site (v1.6, rota #lia e botão "Falar com a Lia"): o cliente
+  toca em "Começar atendimento com voz" (o navegador exige esse toque para
+  liberar o som) e a Lia fala cada resposta com voz feminina em português do
+  próprio navegador, sem custo. Botão claro liga/desliga a voz. O microfone
+  só pede permissão quando o cliente toca nele; a fala vira texto e responde
+  a pergunta (inclusive casa/empresa e urgência faladas). Digitar e tocar nas
+  respostas rápidas continuam valendo. Se o navegador não tiver voz ou
+  reconhecimento, a conversa escrita continua sem travar. É a mesma triagem,
+  direcionamento, chamado, OS, SLA, avisos e link de acompanhamento do APK.
+- Robô de atendimento Lia (APK Android v1.1, painel v1.6): o cliente conversa
   com a Lia no aplicativo, ela faz a triagem uma pergunta por vez, abre o
   chamado no mesmo canal do site (painel, OS, SLA e avisos e-mail/Telegram/
   WhatsApp) e direciona para o técnico online/livre há mais tempo; empate
@@ -147,10 +156,12 @@ COMO TESTAR (2 aparelhos)
    avisos automáticos de e-mail/Telegram/WhatsApp.
 2. No seu celular, abra https://leandroinfo.netlify.app/#painel -> crie seu PIN
    no primeiro acesso -> deixe o painel aberto.
-3. No outro aparelho (ou aba anônima), abra o site -> Abrir chamado -> preencha
-   com um endereço real -> enviar. Guarde o código e o link. Confira o botão
-   verde "Avisar o Leandro no WhatsApp", o e-mail, o Telegram e o WhatsApp
-   automático (se configurados).
+3. No outro aparelho (ou aba anônima), abra o site -> Falar com a Lia ->
+   "Começar atendimento com voz" -> confira a Lia falando, responda uma
+   pergunta pelo microfone e outra digitando, confira o resumo e abra o
+   chamado. Guarde o código e o link. Confira o botão verde "Avisar o Leandro
+   no WhatsApp", o e-mail, o Telegram e o WhatsApp automático (se
+   configurados). O formulário em "Abrir chamado" continua funcionando.
 4. No painel, confira "Localização ativa" (na primeira vez, toque em "Ativar
    localização" e permita; depois ela liga sozinha). O chamado aparece
    sozinho: abra, toque em Aceitar e depois em "Iniciar deslocamento" e envie
